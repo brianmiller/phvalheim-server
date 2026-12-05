@@ -373,14 +373,55 @@ class Fixture:
         ''', GAME))
 
     def steam(self):
+        def validation_failure(result, log, delta):
+            if result != '0':
+                return 'Steam exited ' + result
+            failure = re.search(
+                r'timed out|\btimeout\b|bailing|Error!|Missing configuration|'
+                r'failed (?:to (?:install|update|validate)|installing)|'
+                r'update[^\r\n]*(?:failed|failure)|validation[^\r\n]*(?:failed|failure)',
+                log + '\n' + delta, re.I)
+            if failure:
+                return 'Steam reported failure: ' + failure[0]
+            for outcome in re.findall(r'AppID 896660 scheduler finished[^\r\n]*'
+                                      r'\(result ([^,\r\n]+)', delta):
+                if outcome != 'No Error':
+                    return 'Steam scheduler result: ' + outcome
+            success = re.search(r"Success! App '896660' fully installed\.", log)
+            if not success:
+                return 'Steam did not report app 896660 installed'
+            # Bootstrap's "Verifying installation" and "Start validating" only
+            # announce work; neither proves any game data was actually checked.
+            output_validation = re.search(
+                r'Update state \(0x[0-9a-f]+\)\s*:\s*validating,\s*progress:\s*100(?:\.0+)?\s',
+                log[:success.start()], re.I)
+            content_validation = re.search(
+                r'AppID 896660 App update changed[^\r\n]*Verifying (?:Installed|Staged),'
+                r'.*?Verified [1-9][0-9]*(?:\.[0-9]+)? MB in '
+                r'.*?AppID 896660 scheduler finished[^\r\n]*\(result No Error,',
+                delta, re.S)
+            if not (output_validation or content_validation):
+                return 'No fresh completed game-data validation in output/content_log delta'
+            return None
+
+        manifest_path = GAME + '/steamapps/appmanifest_896660.acf'
+        seed_manifest = self.file(manifest_path)
+        self.h.check(self.phase + ': seeded Steam branch is public or unspecified',
+                     all(beta.lower() == 'public' for beta in
+                         re.findall(r'"betakey"\s+"([^"]*)"', seed_manifest, re.I)))
         self.h.record(self.phase + '-seed-inventory.json', self.inventory())
         self.exec('mkdir', '-p', '/opt/stateful/e2e')
-        # Bootstrap may fail once with Missing configuration; never accept that as validation.
+        content_path = GAME + '/Steam/logs/content_log.txt'
+        read_content = 'echo json_encode(is_file($argv[1]) ? file_get_contents($argv[1]) : "");'
+        # Bootstrap can report exit 0 and success after timing out; retry once.
         for attempt in range(1, 3):
             stem = f'/opt/stateful/e2e/steam-{attempt}'
+            artifact = f'{self.phase}-steam-{attempt}'
+            before = json.loads(self.php(read_content, content_path))
+            (self.h.out / (artifact + '-content-before.log')).write_text(before)
             script = ('timeout --signal=TERM --kill-after=30 "$1" /usr/games/steamcmd '
                       '+@sSteamCmdForcePlatformType linux +force_install_dir "$2" '
-                      '+login anonymous +app_update 896660 -beta public validate +quit '
+                      '+login anonymous +app_update 896660 validate +quit '
                       '>"$3.log" 2>&1; result=$?; printf "%s\\n" "$result" >"$3.exit"')
             docker('exec', '--detach', '--user', 'phvalheim', '--env', 'HOME=' + GAME,
                    self.name, 'sh', '-c', script, 'steam', str(self.h.args.steam_timeout), GAME, stem)
@@ -395,20 +436,46 @@ class Fixture:
                     last_note = time.monotonic()
                 time.sleep(5)
             else:
-                raise TimeoutError('Steam did not write an exit status')
+                result = 'pending'
             log = self.file(stem + '.log')
-            (self.h.out / f'{self.phase}-steam-{attempt}.log').write_text(log)
-            self.h.record(f'{self.phase}-steam-{attempt}.json', {'exit_code': int(result)})
-            if result == '0' and "Success! App '896660' fully installed." in log:
+            after = json.loads(self.php(read_content, content_path))
+            continuous = after.startswith(before)
+            delta = after[len(before):] if continuous else ''
+            (self.h.out / (artifact + '.log')).write_text(log)
+            (self.h.out / (artifact + '-content-after.log')).write_text(after)
+            (self.h.out / (artifact + '-content-delta.log')).write_text(delta)
+            reason = validation_failure(result, log, delta)
+            if not continuous:
+                reason = 'content_log rotated/truncated; cannot establish an attempt delta'
+            self.h.record(artifact + '.json', {
+                'exit_code': int(result) if result != 'pending' else None,
+                'accepted': reason is None, 'failure_reason': reason,
+                'content_log': content_path, 'content_log_continuous': continuous,
+                'content_before_bytes': len(before.encode()),
+                'content_after_bytes': len(after.encode()),
+                'content_delta_artifact': artifact + '-content-delta.log'})
+            if result == 'pending':
+                raise TimeoutError('Steam did not write an exit status; inspect retained attempt artifacts')
+            if reason is None:
                 break
+            print(f'{self.phase}: Steam attempt {attempt} rejected: {reason}', flush=True)
         else:
             raise AssertionError('Steam stable validation failed twice; inspect retained logs')
         self.source = self.inventory()
         self.h.record(self.phase + '-current-steam-source.json', self.source)
         self.meta['steam_build_id'] = self.source['build_id']
+        manifest = self.file(manifest_path)
+        (self.h.out / (self.phase + '-current-steam-appmanifest.acf')).write_text(manifest)
+        self.h.check(self.phase + ': validated Steam source remains on the public branch',
+                     all(beta.lower() == 'public' for beta in
+                         re.findall(r'"betakey"\s+"([^"]*)"', manifest, re.I)))
+        completed_builds = re.findall(r'AppID 896660 finished update[^\r\n]*'
+                                     r'\(BuildID (\d+)\)', delta)
+        self.h.check(self.phase + ': completed Steam update build matches source inventory',
+                     not completed_builds or completed_builds[-1] == self.source['build_id'])
         self.h.check(self.phase + ': Steam manifest is fully installed and required files exist',
                      bool(self.source['build_id']) and self.source['state_flags'] & 4 != 0
-                     and self.source['state_flags'] & 2 == 0
+                     and self.source['state_flags'] & 4011 == 0
                      and all(f in self.source['files'] for f in REQUIRED))
         self.h.check(self.phase + ': both obsolete optional DLLs are absent from current Steam Managed references',
                      all(f not in self.source['files'] for f in OPTIONAL))
@@ -524,11 +591,38 @@ class Fixture:
         return row, log['events']
 
     def pak_downloaded(self, events):
-        steps = [e.get('step', '') for e in events]
-        self.h.check(self.phase + ': normal installer downloaded, checked SHA and ran selftest',
-                     any(s.startswith('Downloading Build Pak') for s in steps)
-                     and 'Verifying the download' in steps and 'Unpacking' in steps
-                     and any(e.get('detail') == 'selftest.sh' for e in events))
+        # Consecutive -1 progress updates are suppressed; extraction/selftest need disk proof.
+        self.h.check(self.phase + ': normal installer downloaded and checked SHA',
+                     any(e.get('step', '').startswith('Downloading Build Pak') for e in events)
+                     and any(e.get('step') == 'Verifying the download'
+                             and e.get('detail') == 'sha256' for e in events))
+        current = VIBES + '/buildpak/current'
+        self.exec('test', '-L', current)
+        target = self.exec('readlink', '-f', current)
+        require(target == VIBES + '/buildpak/1.0.0', 'Current pak does not point to version 1.0.0')
+        manifest = json.loads(self.file(current + '/manifest.json'))
+        self.h.record(self.phase + '-installed-pak-manifest.json', manifest)
+        require(manifest.get('version') == '1.0.0' and manifest.get('arch') == 'x64'
+                and manifest.get('selftest') == 'selftest.sh', 'Wrong released pak identity')
+        compatible = self.php(PHP_LIB + 'require "' + TOOLS + '/lib/pak.php";'
+                              'echo vibesPakCompatible(json_decode(file_get_contents($argv[1]),true))'
+                              ' ? "yes" : "no";', current + '/manifest.json')
+        require(compatible == 'yes', 'Extracted pak manifest is incompatible with this server')
+        bins = manifest['components']['toolBins']
+        for binary in ['dotnet/dotnet', 'git/usr/bin/git', bins['ilspycmd'],
+                       bins['publicizer'], 'selftest.sh']:
+            self.exec('test', '-x', current + '/' + binary)
+        # job() checks the expected terminal status, including harvest failure in retry.
+        # The installer gates the current swap on selftest; run it independently here too.
+        output = self.exec(current + '/selftest.sh', timeout=90)
+        (self.h.out / (self.phase + '-pak-selftest.log')).write_text(output + '\n')
+        values = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
+        require(values.get('pak') == '1.0.0' and values.get('selftest') == 'ok',
+                'Released pak selftest did not report pak=1.0.0 and selftest=ok')
+        require(all(values.get(key, '').strip() for key in
+                    ['dotnet', 'git', 'ilspycmd', 'publicizer', 'bepinex', 'harmonyx', 'nuget-cache']),
+                'Released pak selftest omitted a required component version')
+        self.h.check(self.phase + ': extracted compatible pak 1.0.0 passes real selftest as phvalheim', True)
 
     def harvest_proof(self, label):
         manifest = json.loads(self.file(LIBS + '/manifest.json'))

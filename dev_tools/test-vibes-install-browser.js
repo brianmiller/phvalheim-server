@@ -167,7 +167,7 @@ function check(name, condition) {
     check('mobile page has no horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (installed) {
       await visible(selected ? '#vbWsProject' : '#vbWsEmpty');
-      await page.locator('#vbBtnLibrary').click();
+      await page.locator('#vbToggleLibrary').click();
       await visible('#vbLibrary.open');
       await page.waitForFunction(() => document.getElementById('vbLibrary').getBoundingClientRect().left >= -1);
       check('mobile library is inside the viewport', await page.locator('#vbLibrary').evaluate(el => {
