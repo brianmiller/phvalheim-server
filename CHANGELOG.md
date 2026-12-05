@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.63 (development, unreleased)
+
+For `:dev` testing only; no stable 2.63 release yet. Hugin's Vibes normal installation
+accepts current game installations without `System.Memory.dll` or
+`System.Runtime.CompilerServices.Unsafe.dll`, while required game and Unity references
+remain checked. Refresh removes stale optional references, and an incomplete refresh
+reports failure. See [#161](https://github.com/brianmiller/phvalheim-server/issues/161).
+
+To test the fix, update/recreate the PhValheim server container with the development
+image while preserving its data, then retry Vibes installation. Existing workshops
+should re-harvest references. Build Pak 1.0.0 is retained pending end-to-end validation.
+
 ## v2.62 (2026-11-06)
 
 The Gate world chooser now wraps into readable rows with large world lists, fixing

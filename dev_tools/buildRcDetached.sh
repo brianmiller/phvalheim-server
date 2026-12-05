@@ -121,6 +121,40 @@ echo "=== expecting image version $EXPECT_VER (read from Dockerfile) ==="
 # reinstate the hazard.
 VERIFY_SH=/tmp/phvalheim-rc-verify.sh
 cat > "$VERIFY_SH" <<'PHVVERIFYEOF'
+  # 2.63 issue #161: execute the shipped reference policy, without touching world data.
+  v63harvestReferences=0
+  if php <<'PHV263PHP'
+<?php
+require '/opt/stateless/engine/tools/vibes/lib/libs.php';
+$required = vibesLibsReferenceSet();
+$optional = vibesLibsOptionalReferenceSet();
+$expectedOptional = ['System.Memory.dll', 'System.Runtime.CompilerServices.Unsafe.dll'];
+if (!is_array($required) || !is_array($optional)) {
+    file_put_contents('php://stderr', "2.63 #161: reference policies must return arrays\n");
+    exit(1);
+}
+foreach ($expectedOptional as $dll) {
+    if (in_array($dll, $required, true)) {
+        file_put_contents('php://stderr', "2.63 #161: obsolete mandatory reference: $dll\n");
+        exit(1);
+    }
+}
+sort($optional, SORT_STRING);
+sort($expectedOptional, SORT_STRING);
+if ($optional !== $expectedOptional) {
+    file_put_contents('php://stderr', "2.63 #161: optional references must be exactly Memory and Unsafe\n");
+    exit(1);
+}
+foreach (['assembly_valheim.dll', 'UnityEngine.CoreModule.dll', 'netstandard.dll', 'Splatform.dll'] as $dll) {
+    if (!in_array($dll, $required, true)) {
+        file_put_contents('php://stderr', "2.63 #161: essential reference is no longer mandatory: $dll\n");
+        exit(1);
+    }
+}
+PHV263PHP
+  then v63harvestReferences=1; fi
+  echo "2.63 #161 harvest reference policy: runtime=$v63harvestReferences (want 1)"
+
   v62companionClick=$(sha256sum /opt/stateless/games/valheim/custom_plugins/PhValheimCompanion/PhValheimCompanion.dll | cut -d " " -f1)
   echo "2.62 click-only Companion: SHA256=$v62companionClick (want 8705a9b960a48956e1756e116c8feccb4c8891dce92a71bcc42e54332e6dfa54)"
   v62syncRecovery=$(grep -c 'def reap_interrupted_runs()' /opt/stateless/engine/tools/modSync.py)
@@ -4576,6 +4610,7 @@ cat > "$VERIFY_SH" <<'PHVVERIFYEOF'
     && [ "$v62emptyGuard" = "0" ] && [ "$v62emptyPlan" = "1" ] && [ "$v62failedOperations" = "3" ] \
     && [ "$v62flatpakRecommended" = "1" ] && [ "$v62flatpakPanel" = "1" ] && [ "$v62entryAssets" = "1" ] && [ "$v62entryCard" = "1" ] && [ "$v62entryLegacy" = "1" ] && [ "$v62entryPages" = "2" ] \
     && [ "$v62loginSetting" = "1" ] && [ "$v62loginSelector" = "1" ] && [ "$v62loginDefault" = "1" ] && [ "$v62joinOverview" = "1" ] && [ "$v62playersOverview" = "1" ] \
+    && [ "$v63harvestReferences" = "1" ] \
     && echo "IMAGE VERIFY OK" || { echo "IMAGE VERIFY FAILED"; nameTheFailures; }
 PHVVERIFYEOF
 

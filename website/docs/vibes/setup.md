@@ -24,6 +24,23 @@ Use a model that supports tools and coding. Hosted and self-hosted providers are
 
 The workbench checks the Build Pak, libraries and available disk space. Follow its action buttons when something is missing or needs updating. If preparation fails, read the job's result before retrying.
 
+**Missing `System.Memory.dll` or `System.Runtime.CompilerServices.Unsafe.dll` on 2.62.**
+Published PhValheim 2.62 can reject a valid current Valheim installation because
+these files are absent. Another world update alone does not fix this server check.
+The **2.63 DEVELOPMENT (`:dev`) candidate** makes these two files optional; it is
+not a stable release or a recommended upgrade for ordinary production use. Check
+[issue #161](https://github.com/brianmiller/phvalheim-server/issues/161) for release
+status and wait for a stable fix for production.
+
+Once you have selected a server image containing the fix, pull it and recreate the
+PhValheim container, preserving its persistent volume. Then retry the normal Vibes
+installation. For an already installed workshop, use **Vibes Settings → Re-harvest**.
+A Build Pak upgrade is not needed for this fix unless validation identifies a
+separate problem.
+
+Required game and Unity files must still be present. If the configured source world
+has been removed, select a valid installed world as the source before retrying.
+
 From **2.62**, the admin dashboard’s Hugin’s Vibes library
 card shows project and publication counts, world usage, Build Pak version and the
 last harvested game references. It opens the workshop directly; locally published
