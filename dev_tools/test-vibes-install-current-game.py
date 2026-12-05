@@ -19,14 +19,18 @@ Environment / options:
   --artifacts-dir PATH      Existing large-disk parent (default checkout); creates a
                             unique evidence directory. Never place on small /tmp.
   --data-dir PATH           Existing large-disk parent for unique bind-backed named
-                            volumes. Default uses Docker's normal volume storage.
+                            data volumes, with dedicated local Docker logs volumes.
+                            Default uses Docker's normal volume storage throughout.
   --job-timeout SECONDS     Default 14400; minimum 7200 (decompile alone allows 2400).
   --steam-timeout SECONDS   Default 2400; each fixture validates CURRENT Steam stable.
 
 No operator container, credentials, source edits, AI turns, or existing Vibes state.
 Only the shipped analytics no-op is mounted over image code, before every start.
-Baseline and candidate share ONLY the retry fixture's newly created data volume;
+Baseline and candidate share ONLY the retry fixture's newly created data/logs volumes;
 the baseline is stopped before candidate startup and retained for evidence.
+With --data-dir, /opt/stateful/logs uses a dedicated local volume to avoid NFS
+root-squash close-on-chown artifacts; heavy Steam/Build Pak data stays bind-backed.
+The seed's primary-data logs directory is unused by baseline/candidate containers.
 Default teardown stops owned containers, never deletes containers or volumes.
 HTTP page/bootstrap assertions are not a rendered-browser test: evidence explicitly
 leaves independent browser review pending. Game assemblies stay in fixture storage.
@@ -200,6 +204,7 @@ class Fixture:
         self.phase = phase
         self.prefix = 'phv-vibes-' + harness.run_id + '-' + phase
         self.volume = self.prefix + '-data'
+        self.logs_volume = None
         self.name = self.prefix
         self.image = image
         self.source = None
@@ -226,6 +231,24 @@ class Fixture:
                 'Fixture volume does not use the new data directory')
         self.meta['volume_mountpoint'] = volume['Mountpoint']
         self.h.save()
+        if self.h.args.data_dir is not None:
+            self.logs_volume = self.prefix + '-logs'
+            require(self.logs_volume not in docker('volume', 'ls', '--format', '{{.Name}}').splitlines(),
+                    'Refusing to reuse an existing fixture logs volume: ' + self.logs_volume)
+            self.meta['logs_volume'] = self.logs_volume
+            self.h.save()
+            docker('volume', 'create', '--driver', 'local', '--label', self.h.label, self.logs_volume)
+            logs_volume = json.loads(docker('volume', 'inspect', self.logs_volume))[0]
+            require((logs_volume.get('Labels') or {}).get('phv.vibes.current-game.run') == self.h.run_id,
+                    'Fixture logs volume does not belong to this run')
+            require(logs_volume['Driver'] == 'local' and not logs_volume.get('Options'),
+                    'Fixture logs volume must use normal local Docker storage')
+            self.meta['logs_volume_identity'] = logs_volume
+            self.meta['logs_storage_note'] = (
+                'Dedicated local Docker volume avoids NFS root-squash close-on-chown artifacts; '
+                'volume-nocopy preserves the fresh Docker directory mode (0755) for mysql traversal. '
+                'Baseline and candidate share this volume; seed logs remain in primary data.')
+            self.h.save()
 
     def exec(self, *argv, user='phvalheim', timeout=90, check=True):
         return docker('exec', '--user', user, self.name, *argv, timeout=timeout, check=check)
@@ -307,8 +330,12 @@ class Fixture:
                      match is not None and match[1] == '27032955')
 
     def boot(self):
+        extra = ['--publish', '127.0.0.1::8080', '--publish', '127.0.0.1::8081']
+        if self.logs_volume is not None:
+            extra += ['--mount',
+                      f'type=volume,source={self.logs_volume},target=/opt/stateful/logs,volume-nocopy']
         self.h.create(self.name, self.image, self.volume,
-                      ['--publish', '127.0.0.1::8080', '--publish', '127.0.0.1::8081'])
+                      extra)
         docker('start', self.name)
         info = self.h.owned(self.name)
         ports = info['NetworkSettings']['Ports']

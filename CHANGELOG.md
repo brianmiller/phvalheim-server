@@ -10,7 +10,9 @@ reports failure. See [#161](https://github.com/brianmiller/phvalheim-server/issu
 
 To test the fix, update/recreate the PhValheim server container with the development
 image while preserving its data, then retry Vibes installation. Existing workshops
-should re-harvest references. Build Pak 1.0.0 is retained pending end-to-end validation.
+should re-harvest references. Build Pak 1.0.0 is retained, with normal clean installation,
+publicizing/decompilation, smoke and template builds, and packaging validated against
+real Steam stable build 27032955.
 
 ## v2.62 (2026-11-06)
 
