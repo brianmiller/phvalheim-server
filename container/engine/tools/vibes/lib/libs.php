@@ -13,15 +13,19 @@ require_once __DIR__ . '/env.php';
 
 const VIBES_WORLDS_DIR = '/opt/stateful/games/valheim/worlds';
 
-/** The Companion's refresh-libs.sh NEEDED list, minus what the pak supplies (BepInEx, 0Harmony) and what we produce (publicized). */
+/** Required game references, excluding pak-supplied, generated and optional assemblies. */
 function vibesLibsReferenceSet() {
 	return [
-		'netstandard.dll', 'Splatform.dll', 'System.Memory.dll', 'System.Runtime.CompilerServices.Unsafe.dll',
+		'netstandard.dll', 'Splatform.dll',
 		'UnityEngine.AnimationModule.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.dll', 'UnityEngine.IMGUIModule.dll',
 		'UnityEngine.InputLegacyModule.dll', 'UnityEngine.PhysicsModule.dll', 'UnityEngine.TextRenderingModule.dll',
 		'UnityEngine.UI.dll', 'UnityEngine.UIModule.dll', 'Unity.TextMeshPro.dll',
 		'assembly_guiutils.dll', 'assembly_utils.dll', 'assembly_valheim.dll',
 	];
+}
+
+function vibesLibsOptionalReferenceSet() {
+	return ['System.Memory.dll', 'System.Runtime.CompilerServices.Unsafe.dll'];
 }
 
 function vibesWorldManagedDir($world) { return VIBES_WORLDS_DIR . "/$world/game/valheim_server_Data/Managed"; }
@@ -44,10 +48,10 @@ function vibesWorldBuildId($world) {
 	return preg_match('/"buildid"\s+"(\d+)"/', (string)file_get_contents($acf), $m) ? $m[1] : null;
 }
 
-/** The world to harvest from: the setting if it names a world with game files, else the newest. */
+/** Use the selected world; only choose the newest when no source is selected. */
 function vibesHarvestSourceWorld(array $doc, $explicit = null) {
 	$want = trim((string)($explicit ?? vibesSetting($doc, 'libs.source_world', '')));
-	if ($want !== '' && preg_match('/^[A-Za-z0-9_-]+$/', $want) && is_file(vibesWorldManagedDir($want) . '/assembly_valheim.dll')) return $want;
+	if ($want !== '') return preg_match('/^[A-Za-z0-9_-]+$/', $want) && is_file(vibesWorldManagedDir($want) . '/assembly_valheim.dll') ? $want : null;
 	$c = vibesHarvestCandidates();
 	return $c ? $c[0]['world'] : null;
 }
@@ -57,28 +61,52 @@ function vibesHarvestSourceWorld(array $doc, $explicit = null) {
  * Steps that need a pak tool fail with a sentence naming the tool; the copy step needs none.
  */
 function vibesHarvest(array $doc, $step, $explicitWorld = null) {
-	$world = vibesHarvestSourceWorld($doc, $explicitWorld);
-	if ($world === null) return ['success' => false, 'error' => 'No world has game files yet (no game/valheim_server_Data/Managed/assembly_valheim.dll under any world). Create or update a world first.', 'manifest' => null];
-	if ($explicitWorld !== null && $world !== $explicitWorld) return ['success' => false, 'error' => "World '$explicitWorld' has no game files to harvest.", 'manifest' => null];
-	$src = vibesWorldManagedDir($world);
 	$libs = vibesLibsDir();
-	@mkdir($libs, 0775, true);
-
-	$step('Copying game assemblies', 5, "from world '$world'");
-	$files = [];
-	$want = vibesLibsReferenceSet();
-	// Plus every Unity module that exists: a mod that touches audio or image loading needs
-	// modules the Companion never did, and copying them costs a few MB.
-	foreach (scandir($src) ?: [] as $f) {
-		if (preg_match('/^(UnityEngine\..*|Unity\..*|assembly_.*)\.dll$/', $f) && !in_array($f, $want, true)) $want[] = $f;
+	$manifestFile = "$libs/manifest.json";
+	// Readers treat any manifest as a successful harvest, even after a failed refresh.
+	if ((file_exists($manifestFile) || is_link($manifestFile)) && !@unlink($manifestFile)) {
+		return ['success' => false, 'error' => 'Could not invalidate libs/manifest.json; references were not refreshed and previous metadata may remain.', 'manifest' => null];
 	}
+	$world = vibesHarvestSourceWorld($doc, $explicitWorld);
+	$selected = trim((string)($explicitWorld ?? vibesSetting($doc, 'libs.source_world', '')));
+	if ($world === null && $selected !== '') return ['success' => false, 'error' => "World '$selected' is invalid or has no game files to harvest.", 'manifest' => null];
+	if ($world === null) return ['success' => false, 'error' => 'No world has game files yet (no game/valheim_server_Data/Managed/assembly_valheim.dll under any world). Create or update a world first.', 'manifest' => null];
+	$src = vibesWorldManagedDir($world);
+	$entries = @scandir($src);
+	if ($entries === false) return ['success' => false, 'error' => "Could not scan game assemblies for world '$world'.", 'manifest' => null];
+
+	$want = vibesLibsReferenceSet();
 	$missing = [];
 	foreach ($want as $f) {
-		if (!is_file("$src/$f")) { if (in_array($f, vibesLibsReferenceSet(), true)) $missing[] = $f; continue; }
+		if (!is_file("$src/$f") || !is_readable("$src/$f")) $missing[] = $f;
+	}
+	if ($missing) return ['success' => false, 'error' => "World '$world' is missing readable reference assemblies: " . implode(', ', $missing) . '. Update the world and harvest again.', 'manifest' => null];
+	$absentOptional = [];
+	foreach (vibesLibsOptionalReferenceSet() as $f) {
+		if (file_exists("$src/$f") || is_link("$src/$f")) $want[] = $f;
+		else $absentOptional[] = $f;
+	}
+	// Plus every Unity module that exists: a mod that touches audio or image loading needs
+	// modules the Companion never did, and copying them costs a few MB.
+	foreach ($entries as $f) {
+		if (preg_match('/^(UnityEngine\..*|Unity\..*|assembly_.*)\.dll$/', $f) && !in_array($f, $want, true)) $want[] = $f;
+	}
+	foreach ($want as $f) {
+		if (!is_file("$src/$f") || !is_readable("$src/$f")) return ['success' => false, 'error' => "World '$world' has an unreadable or invalid reference assembly: $f.", 'manifest' => null];
+	}
+	if (!is_dir($libs) && !@mkdir($libs, 0775, true) && !is_dir($libs)) return ['success' => false, 'error' => 'Could not create libs/.', 'manifest' => null];
+
+	$step('Copying game assemblies', 5, "from world '$world'");
+	foreach ($absentOptional as $f) {
+		$dest = "$libs/$f";
+		if ((file_exists($dest) || is_link($dest)) && !@unlink($dest)) return ['success' => false, 'error' => "Could not remove absent optional reference $f from libs/ (check permissions or a directory collision).", 'manifest' => null];
+	}
+	$files = [];
+	foreach ($want as $f) {
 		if (!@copy("$src/$f", "$libs/$f")) return ['success' => false, 'error' => "Could not copy $f into libs/.", 'manifest' => null];
 		$files[$f] = vibesSha256File("$libs/$f");
+		if ($files[$f] === '') return ['success' => false, 'error' => "Could not hash $f in libs/.", 'manifest' => null];
 	}
-	if ($missing) return ['success' => false, 'error' => "World '$world' is missing reference assemblies: " . implode(', ', $missing) . '. Update the world and harvest again.', 'manifest' => null];
 
 	$publicized = false; $publicizerNote = '';
 	if ((bool)vibesSetting($doc, 'libs.publicize', true)) {
@@ -87,6 +115,7 @@ function vibesHarvest(array $doc, $step, $explicitWorld = null) {
 		if (!$ok) return ['success' => false, 'error' => $publicizerNote, 'manifest' => null];
 		$publicized = true;
 		$files['assembly_valheim_publicized.dll'] = vibesSha256File("$libs/assembly_valheim_publicized.dll");
+		if ($files['assembly_valheim_publicized.dll'] === '') return ['success' => false, 'error' => 'Could not hash assembly_valheim_publicized.dll in libs/.', 'manifest' => null];
 	}
 
 	$decompiled = false; $decompileNote = '';
@@ -114,7 +143,11 @@ function vibesHarvest(array $doc, $step, $explicitWorld = null) {
 		'typesIndexed'  => $typesCount,
 		'files'         => $files,
 	];
-	vibesWriteJson("$libs/manifest.json", $manifest);
+	if (!vibesWriteJson($manifestFile, $manifest) || vibesLibsManifest() !== $manifest) {
+		$error = 'Could not write and verify libs/manifest.json; harvest is incomplete.';
+		if ((file_exists($manifestFile) || is_link($manifestFile)) && !@unlink($manifestFile)) $error .= ' Could not invalidate the failed manifest; metadata may remain.';
+		return ['success' => false, 'error' => $error, 'manifest' => null];
+	}
 	$step('Harvest complete', 100, count($files) . ' assemblies');
 	return ['success' => true, 'error' => null, 'manifest' => $manifest];
 }
