@@ -6,12 +6,15 @@ Windows containers or ARM hosts.
 
 ## 1. Review the stack and inputs
 
-The stack file is `portainer/docker-compose.yml` in the server repository. It pins the
-stable **2.63** image to this exact digest:
+In this revision, `portainer/docker-compose.yml` uses the stable image by default:
 
-```text
-theoriginalbrian/phvalheim-server:2.63@sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9
+```yaml
+image: theoriginalbrian/phvalheim-server:latest
 ```
+
+Check the Compose file at the revision you deploy. With `:latest`, you choose
+when to take a stable release by re-pulling the image and redeploying the stack.
+Publishing a new image leaves the running container on its current version.
 
 It mounts two project-scoped named volumes: `data` at `/opt/stateful` for the database,
 worlds, mods and settings, and `backups` at `/opt/stateful/backups` for world archives.
@@ -62,7 +65,7 @@ and its database initialization to finish. See Portainer's
 
 Copy `portainer/docker-compose.yml` from the server repository. In the
 same Docker Standalone environment, choose **Stacks → Add stack → Web editor**, give
-the stack a name, and paste that file unchanged. Review the image pin, private admin
+the stack a name, and paste the file. Review the image reference, private admin
 binding, UDP range and both named volumes, set any input overrides, then select
 **Deploy the stack**.
 
@@ -143,17 +146,28 @@ creates different volumes and looks like a fresh installation. Check both curren
 volume names in Portainer before updating.
 
 Read the [release notes](https://github.com/brianmiller/phvalheim-server/releases)
-and review the intended image tag **and digest** in the Compose source. The existing
-digest pin does not automatically follow `latest`, even when you re-pull the image.
-An image upgrade requires intentionally changing the pin to the reviewed release.
+before updating. If your stack still uses an older version and digest, re-pulling
+that reference fetches the same image. To adopt the stable channel, change the
+image reference once, keeping your existing ports, environment and volume mappings.
 
-- **Repository stack:** review the source changes, including the new image pin,
-  before they reach the configured reference. Open the existing stack and choose
-  **Pull and redeploy**, enabling **Re-pull image and redeploy** to fetch the selected
-  image. A repository-managed Compose file must be changed in Git.
-- **Web editor stack:** open the existing stack's **Editor**, apply the reviewed
-  image pin or updated Compose file while retaining both volumes and input values,
-  then choose **Update the stack** and enable image re-pulling when offered.
+- **Repository stack:** Check `portainer/docker-compose.yml` at the stack's
+  configured Git reference. If it still pins the image, select a reviewed revision
+  that uses `:latest`, or change the `image:` line in your own repository. When
+  ready, open the existing stack, select **Pull and redeploy**, and enable
+  **Re-pull image and redeploy**.
+- **Web editor stack:** In the existing stack's **Editor**, replace the old
+  `image:` line with the one shown above. Choose **Update the stack** and enable
+  image re-pulling.
+- **Saved custom template:** If the template contains a copy of the old Compose
+  file, update its `image:` line for future deployments. An existing stack keeps
+  its own configuration. Update that stack in place using the repository or
+  editor steps above, according to its source.
+
+For later stable releases, repeat the re-pull and redeploy when ready. The
+`:latest` line stays the same. To pin a specific build instead, edit the Compose
+`image:` value to `theoriginalbrian/phvalheim-server:<version>@sha256:<digest>`,
+substituting the published version and its matching digest. A pinned stack keeps
+that build until you change the reference and redeploy.
 
 See Portainer's [stack update instructions](https://docs.portainer.io/user/docker/stacks/edit).
 Wait for startup migrations to finish, verify your worlds and settings are still

@@ -102,9 +102,14 @@ application startup. A temporary v3 feed changes only the repository transport U
 its temporary Git repository adds only that analytics mount to the production
 Compose file. The checked-in feed and Compose file remain unchanged.
 
-The harness pulls and checks the exact application image
-`theoriginalbrian/phvalheim-server:2.62@sha256:925c68966570452658a22eeda3d1aa74a7eddabd27a6ee7d5ac5e73d15842009`
-inside dind. Checks cover template retrieval and stack creation, synthetic setup
+The Portainer stack defaults to `theoriginalbrian/phvalheim-server:latest`, the
+moving stable tag. For each run, verify the `linux/amd64` pull inside dind:
+record the repository digest resolved by the pull and the image ID Docker assigns
+to that digest. At deployment and after restart and forced recreation, check that
+the running container's `.Image` matches that image ID. The tag can move between
+runs, so report the digest and image ID alongside the result.
+
+Checks cover template retrieval and stack creation, synthetic setup
 and database rows, bounded port mappings/allocation (including odd-start
 rejection), and settings, data and backup markers surviving restart and forced
 recreation. The engine is stopped before synthetic world operations. These checks
@@ -130,8 +135,9 @@ playwright install chromium
 python3 dev_tools/portainer-browser.py '/tmp/phv-portainer-<run>/evidence.json' --public
 ```
 
-This checks the visible template fields/guidance and existing stack, writing
-`browser-evidence.json` and screenshots beside the integration evidence.
+The browser checks the template fields and update instructions against the
+checked-in template, then confirms the existing stack shows a running container.
+It writes `browser-evidence.json` and screenshots beside the integration evidence.
 `--public` also attempts the public portal; read its separate `public_portal`
 status because an unavailable portal does not fail the overall browser check.
 Report the actual statuses from both evidence files.
