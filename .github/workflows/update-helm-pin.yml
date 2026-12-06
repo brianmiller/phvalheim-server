@@ -1,0 +1,181 @@
+name: Propose stable Helm image pin
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  propose:
+    if: >-
+      github.repository == 'brianmiller/phvalheim-server' &&
+      github.event.repository.private == false &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: stable-helm-pin-${{ github.event.release.id || 'manual' }}
+      cancel-in-progress: false
+    env:
+      GH_REPO: brianmiller/phvalheim-server
+      IMAGE: theoriginalbrian/phvalheim-server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: brianmiller/phvalheim-server
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the stable chart pin
+        id: prepare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          chart=helm/phvalheim/Chart.yaml
+          base=$(git rev-parse HEAD)
+
+          fail() { echo "::error::$1" >&2; exit 1; }
+
+          latest_release() {
+            gh api "$api/releases/latest" |
+              jq -ce 'select(.draft == false and .prerelease == false and .published_at != null) | [.id, .tag_name]'
+          }
+          manifest_digest() {
+            # Hash the original top-level manifest or index bytes, including their exact whitespace.
+            docker buildx imagetools inspect --raw "$IMAGE:$1" | sha256sum | awk '{print "sha256:" $1}'
+          }
+          stable_digest() {
+            local numbered latest
+            numbered=$(manifest_digest "$version") || return 1
+            latest=$(manifest_digest latest) || return 1
+            [[ "$numbered" == "$latest" ]] || fail "The numeric image tag and latest have different manifest digests. Retry after publication."
+            echo "$numbered"
+          }
+
+          release=$(latest_release)
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            event_release=$(jq -ce '[.release.id, .release.tag_name]' "$GITHUB_EVENT_PATH")
+            if [[ "$event_release" != "$release" ]]; then
+              echo "Skipping an event for a release that is no longer latest."
+              exit 0
+            fi
+          fi
+          tag=$(jq -r '.[1]' <<< "$release")
+          [[ "$tag" =~ ^v?([0-9]+(\.[0-9]+){1,2})$ ]] || fail "Latest release needs a numeric stable tag."
+          version=${BASH_REMATCH[1]}
+          digest=$(stable_digest)
+
+          env -u GH_TOKEN python3 dev_tools/update-helm-pin.py "$version" "$digest"
+          helm lint helm/phvalheim
+          rendered=$(helm template phvalheim helm/phvalheim --show-only templates/deployment.yaml)
+          actual_image=$(awk '$1 == "image:" {gsub(/"/, "", $2); print $2}' <<< "$rendered")
+          [[ "$actual_image" == "$IMAGE:$version@$digest" ]] || fail "Rendered Deployment image differs from the verified pin."
+          policy=$(awk '$1 == "imagePullPolicy:" {print $2}' <<< "$rendered")
+          [[ "$policy" == IfNotPresent ]] || fail "Unexpected Deployment image pull policy."
+          if git diff --quiet -- "$chart"; then
+            echo "master already contains the verified pin."
+            exit 0
+          fi
+          [[ "$(git status --porcelain)" == " M $chart" ]] || fail "Expected only Chart.yaml to change."
+
+          blob=$(git hash-object "$chart")
+          {
+            echo "base=$base"
+            echo "release=$release"
+            echo "version=$version"
+            echo "digest=$digest"
+            echo "blob=$blob"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install what the oracles run on
+        if: steps.prepare.outputs.blob != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq php-cli python3 nodejs jq zip unzip > /dev/null
+
+      - name: Run the standalone oracles on the proposed chart
+        if: steps.prepare.outputs.blob != ''
+        run: bash dev_tools/run-oracles.sh --standalone
+
+      - name: Verify the release and propose its chart pin
+        if: steps.prepare.outputs.blob != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          base: ${{ steps.prepare.outputs.base }}
+          release: ${{ steps.prepare.outputs.release }}
+          version: ${{ steps.prepare.outputs.version }}
+          digest: ${{ steps.prepare.outputs.digest }}
+          blob: ${{ steps.prepare.outputs.blob }}
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          chart=helm/phvalheim/Chart.yaml
+          fail() { echo "::error::$1" >&2; exit 1; }
+          [[ "$(git hash-object "$chart")" == "$blob" ]] || fail "The chart changed during the standalone checks."
+          # Also distinguish a later return to a previous digest at a different chart revision.
+          branch="automation/helm-pin/$version-${digest#sha256:}-$blob"
+          title="Pin the Helm chart to $IMAGE:$version@$digest"
+          check_current() {
+            local current_release current_digest current_base ref
+            current_release=$(gh api "$api/releases/latest" |
+              jq -ce 'select(.draft == false and .prerelease == false and .published_at != null) | [.id, .tag_name]')
+            [[ "$current_release" == "$release" ]] || fail "GitHub latest changed. Retry on master."
+            for ref in "$version" latest; do
+              current_digest=$(docker buildx imagetools inspect --raw "$IMAGE:$ref" | sha256sum | awk '{print "sha256:" $1}')
+              [[ "$current_digest" == "$digest" ]] || fail "The release image was recut. Retry on master."
+            done
+            current_base=$(gh api "$api/git/ref/heads/master" --jq .object.sha)
+            [[ "$current_base" == "$base" ]] || fail "master advanced during the run. Retry on master."
+          }
+          branch_head() {
+            gh api "$api/git/matching-refs/heads/$branch" |
+              jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha'
+          }
+
+          check_current
+          head=$(branch_head)
+          if [[ -z "$head" ]]; then
+            # Create the commit before the ref. A collision fails without moving an existing ref.
+            tree=$(jq -n --arg base_tree "$(git rev-parse 'HEAD^{tree}')" --arg path "$chart" --rawfile content "$chart" '
+              {base_tree: $base_tree, tree: [{path: $path, mode: "100644", type: "blob", content: $content}]}
+            ' | gh api "$api/git/trees" --input - --jq .sha)
+            head=$(gh api "$api/git/commits" -f message="$title" -f tree="$tree" -f "parents[]=$base" --jq .sha)
+            gh api "$api/git/refs" -f ref="refs/heads/$branch" -f sha="$head" --silent
+          fi
+
+          # Validate even a pre-existing branch as data. Never check it out or run its code.
+          gh api "$api/compare/$base...$head" |
+            jq -e --arg chart "$chart" --arg blob "$blob" '
+              .ahead_by == 1 and (.files | length == 1) and
+              (.files[0] | .filename == $chart and .status == "modified" and .sha == $blob)
+            ' >/dev/null || fail "The proposal branch differs from the validated chart update."
+
+          existing=$(gh api --method GET "$api/pulls" -f base=master -f state=open \
+            -f "head=${GH_REPO%/*}:$branch" --jq '.[0].html_url // empty')
+          check_current
+          [[ "$(branch_head)" == "$head" ]] || fail "The proposal branch moved during validation."
+          if [[ -n "$existing" ]]; then
+            echo "Existing review PR: $existing"
+            exit 0
+          fi
+          gh pr create --repo "$GH_REPO" --base master --head "$branch" --title "$title" --body-file - <<EOF
+          Update the chart default to $IMAGE:$version@$digest. Helm lint and the default Deployment render passed.
+
+          The proposed chart passed \`bash dev_tools/run-oracles.sh --standalone\`.
+          [Workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+
+          Before merge, verify this release is still GitHub latest and both registry tags still resolve to this digest.
+          If this recut supersedes an open pin PR, close the older proposal during review.
+          Brian Miller must approve the revision being merged. Related to #166.
+          EOF
