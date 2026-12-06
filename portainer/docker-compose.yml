@@ -3,7 +3,8 @@ services:
   phvalheim:
     # The published image requires a Linux amd64 host.
     platform: linux/amd64
-    image: theoriginalbrian/phvalheim-server:2.63@sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9
+    # To pin a release, edit this image reference to use a version tag or digest.
+    image: theoriginalbrian/phvalheim-server:latest
     restart: unless-stopped
     ports:
       - '${PHV_PUBLIC_PORT:-8080}:8080/tcp'

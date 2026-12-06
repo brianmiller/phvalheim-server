@@ -45,7 +45,7 @@ and [release-order follow-up](https://github.com/brianmiller/phvalheim-server/is
 ## Production release catalog checklist
 
 Put **one four-column table in the body of the release GitHub issue**, using the row
-names and headings below. This example shows planning for 2.63. Substitute the actual
+names and headings below. The example uses 2.63 as a placeholder. Substitute the actual
 target version, owners and evidence. Before building, the final registry manifest
 digest is unknown. A concrete plan and an owner for each catalog are sufficient at
 this stage. [Receipt format in issue #163](https://github.com/brianmiller/phvalheim-server/issues/163)
@@ -53,19 +53,22 @@ and [catalog inventory in issue #155](https://github.com/brianmiller/phvalheim-s
 
 | Catalog | Target / final manifest | Owner | Evidence and remaining action |
 | --- | --- | --- | --- |
-| Portainer | 2.63 / Pending final digest | @brianmiller | Update the Compose pin after publication, validate the stack and feed, and review the existing upstream submission. |
+| Portainer | 2.63 / Pending final digest | @brianmiller | Verify the served stack uses literal `:latest`, read back its registry digest and check the version-neutral upstream feed entry. |
 | TrueNAS | 2.63 / Pending final digest | @brianmiller | Check the Renovate update against the published manifest and track catalog availability. |
 | Unraid Community Apps | 2.63 / Pending final digest | @brianmiller | Inspect the XML repository, ports and mounts, then verify which image its rolling reference selects. |
-| Helm / Kubernetes | 2.63 / Pending final digest | @brianmiller | Lint and render the chart with the intended tag and pull policy, and record the image used for upgrade testing. |
+| Helm / Kubernetes | 2.63 / Pending final digest | @brianmiller | After publication, review the Helm pin PR, lint and render the default image, and record the merged chart revision and digest. |
 
 Use the same four receipts throughout the release. Plan source changes that can be
 reviewed before the build and identify the pins and documentation that need the final
 digest. Record a reason and supporting evidence for any catalog that needs no edit.
 
 - **Portainer.** Check the [Compose stack](../portainer/docker-compose.yml), [v3 feed](../portainer/templates.json)
-  and [install guide](../website/docs/start/portainer.md). The stack carries the numeric
-  tag and digest. The feed's `version` is its schema. Check the upstream entry and
-  update an existing submission while open. [Portainer templates PR #292](https://github.com/portainer/templates/pull/292).
+  and [install guide](../website/docs/start/portainer.md). The served stack must use the
+  literal rolling stable image `theoriginalbrian/phvalheim-server:latest`. After publication,
+  read back both `:latest` and the numeric tag and record their shared manifest digest in
+  the receipt. Operators pull and redeploy when ready. Keep the upstream entry version-neutral
+  and pointing to the maintained stack. Its feed `version` identifies the schema. A release
+  or recut requires no Portainer pin edit. Track upstream acceptance in the receipt. [Portainer templates PR #292](https://github.com/portainer/templates/pull/292).
 - **TrueNAS.** Check the actual Renovate PR and selected digest, including same-version
   recuts. Match `app_version` to the stable version and increment the catalog version
   when the image or wrapper changes. Follow the two-day discovery window and urgent
@@ -74,9 +77,9 @@ digest. Record a reason and supporting evidence for any catalog that needs no ed
   implicit `latest`, verify which digest a pull selects. Record any native store or
   upgrade checks still outstanding. [Template XML](https://github.com/brianmiller/docker-templates/blob/master/phvalheim-server/phvalheim-server.xml)
   and [Unraid guide](../website/docs/start/other-platforms.md#unraid).
-- **Helm.** Reconcile `appVersion`, the image tag, pull policy and upgrade guidance.
-  Increment the chart package version when its contents change. With `IfNotPresent`,
-  nodes may reuse a cached image, and moving `latest` alone does not roll existing pods.
+- **Helm.** Plan a reviewed chart update after publication. With the default empty
+  `image.tag`, the Deployment renders the chart's numeric `appVersion` and manifest
+  digest together. Operators choose when to upgrade and can override the image tag.
   [Chart metadata](../helm/phvalheim/Chart.yaml), [defaults](../helm/phvalheim/values.yaml)
   and [Kubernetes guide](../website/docs/start/other-platforms.md#kubernetes--k3s).
 
@@ -166,8 +169,13 @@ and read `$TMPDIR/phvalheim-rc-build.log`. From the launching shell, run
 5. Record success only when the builder returns `exit=0`, the log shows
    completed verifier output ending in `IMAGE VERIFY OK`, and the registry confirms
    the candidate digest for every requested tag. For independent
-   inspection of the numeric tag, run
-   `docker buildx imagetools inspect "theoriginalbrian/phvalheim-server:${version:?}"`.
+   inspection of the numeric and rolling stable tags, run both commands and compare
+   each top-level `Digest` with the verified candidate manifest digest.
+
+   ```bash
+   docker buildx imagetools inspect "theoriginalbrian/phvalheim-server:${version:?}"
+   docker buildx imagetools inspect theoriginalbrian/phvalheim-server:latest
+   ```
 
 ## Git tag, release notes and catalog follow-up
 
@@ -190,10 +198,32 @@ with any risky paths still untested. Record deployment only with evidence from t
 environment.
 
 After publication, replace each pending manifest in the release issue with the
-registry digest. Put owned pins and documentation that depend on the final digest
-in a linked docs/catalog PR against the published identity. Obtain Brian's approval
-for that PR's revision before merging. Its later commit is distinct from the image's
-source SHA.
+registry digest. Link any resulting catalog PRs to the issue. Keep the merged
+image source SHA and each later catalog revision in the receipt.
+
+The [Helm pin workflow](../.github/workflows/update-helm-pin.yml) opens a pull
+request for review when the stable image pin changes. The repository must allow
+GitHub Actions to create pull requests. [Issue #166](https://github.com/brianmiller/phvalheim-server/issues/166).
+
+1. A GitHub `release` event of type `published`, `released`, or `edited` triggers the workflow.
+   The `released` event includes promotion of an existing prerelease to stable.
+   For a retry or same-version recut, manually run `workflow_dispatch` from `master`. In either case,
+   only the current latest published stable GitHub release qualifies. Confirm its
+   numeric Docker tag and `:latest` both resolve to the verified release manifest
+   digest before proposing a pin. If they disagree, resolve the discrepancy first.
+2. The workflow invokes `python3 dev_tools/update-helm-pin.py VERSION DIGEST` with
+   the numeric tag and full `sha256:` manifest digest. In `helm/phvalheim/Chart.yaml`
+   the helper sets `appVersion` and the `phvalheim.org/image-digest` annotation and
+   increments the chart patch version when the pin changes. A same-version recut
+   keeps `appVersion` and updates the digest and chart patch. Retrying the same
+   version and digest leaves the chart revision unchanged.
+3. Review the generated PR. Run `helm lint helm/phvalheim` and
+   `helm template phvalheim helm/phvalheim` from its revision and verify the
+   Deployment image is `theoriginalbrian/phvalheim-server:VERSION@DIGEST` with
+   `IfNotPresent`. Before merge, confirm the release is still current and read back
+   both registry tags again. Obtain Brian's approval for that PR revision. After
+   merge, render the merged chart and record the PR, chart version, source SHA and
+   rendered image in the Helm receipt.
 
 Validate the final references at their point of use. Check the served Compose/feed,
 XML or rendered chart as applicable. For changed pins or wrappers, test isolated

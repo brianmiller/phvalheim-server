@@ -4,7 +4,9 @@
 
 Uses Docker 29.3.0-in-Docker on a unique bridge. Portainer never receives the
 host socket. Only the analytics sender mount is added to the production Compose
-file; only the repository URL is changed in the temporary v3 feed.
+file; only the repository URL is changed in the temporary v3 feed. Before
+deployment, the nested daemon resolves :latest against the registry and pulls
+linux/amd64. The manifest digest and image ID are recorded in evidence.json.
 
 API contracts: portainer/portainer tag 2.45.3, api/http/handler/{templates,
 stacks,endpoints}. In that CE tag, dataservices/allowlist populates a missing
@@ -18,7 +20,7 @@ failure, for separate browser review. state.json contains disposable credentials
 and is private (0600); stdout/evidence.json never contain passwords or JWTs.
 The admin binding is inside the dind network namespace, not the outer host.
 --use-host-docker-hub-auth opts into existing host Docker Hub credentials for
-image pulls and a temporary fixture registry; cleanup clears that registry's
+manifest lookup, image pulls and a temporary fixture registry; cleanup clears that registry's
 credentials even with --keep. Host credentials never enter evidence or state.
 """
 
@@ -49,8 +51,8 @@ from fixture_analytics import assert_isolated, docker_args as analytics_args
 ROOT = Path(__file__).resolve().parents[1]
 PORTAINER_IMAGE = 'portainer/portainer-ce:2.45.3'
 DIND_IMAGE = 'docker:29.3.0-dind'
-IMAGE = ('theoriginalbrian/phvalheim-server:2.63@sha256:'
-         '061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9')
+REPOSITORY = 'theoriginalbrian/phvalheim-server'
+IMAGE = REPOSITORY + ':latest'
 SENDER = '/opt/stateless/engine/tools/pushAnalytics.sh'
 ENV = {'PHV_PUBLIC_PORT': '18080', 'PHV_ADMIN_PORT': '18081',
        'PHV_GAME_PORT_START': '31000', 'PHV_GAME_PORT_END': '31003'}
@@ -502,7 +504,7 @@ class Fixture:
         self.ck('template exposes exactly the four deployment values',
                 len(template['env']) == 4 and {e['name'] for e in template['env']} == set(ENV))
         text = production.decode()
-        self.ck('Compose pins the released image digest',
+        self.ck('Compose uses the literal stable image tag',
                 re.findall(r'^    image: (.+)$', text, re.M) == [IMAGE])
         anchor = '      - data:/opt/stateful\n'
         extra = f"      - '{self.sender}:{SENDER}:ro'\n"
@@ -604,15 +606,32 @@ class Fixture:
             self.nested_containers.append(self.app_id)
         self.save()
 
+    def resolve_stable_digest(self):
+        # DistributionInspect queries the registry even when the nested daemon has a cached tag.
+        request = urllib.request.Request(
+            f'http://{self.dind_ip}:2375/distribution/{IMAGE}/json')
+        if self.args.use_host_docker_hub_auth:
+            auth = {k.lower(): v for k, v in host_docker_hub_auth().items()}
+            request.add_header('X-Registry-Auth', base64.urlsafe_b64encode(
+                json.dumps(auth).encode()).decode())
+        try:
+            with self.opener.open(request, timeout=45) as response:
+                digest = json.load(response)['Descriptor']['digest']
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(
+                f'Nested Docker registry lookup for {IMAGE}: HTTP {error.code}') from None
+        self.ck('registry returned the stable manifest digest',
+                isinstance(digest, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', digest))
+        return digest
+
     def inspect_app(self, stage):
         inspection = json.loads(self.nested('inspect', self.app_id))[0]
-        self.ck(stage + ': running pinned image', inspection['State']['Running'] and
+        self.ck(stage + ': running stable image tag', inspection['State']['Running'] and
                 inspection['Config']['Image'] == IMAGE)
         image = json.loads(self.nested('image', 'inspect', IMAGE))[0]
-        digest = IMAGE.split('@')[1]
-        self.ck(stage + ': image digest and content ID match',
-                inspection['Image'] == image['Id'] and
-                any(d.endswith('@' + digest) for d in image['RepoDigests']))
+        self.ck(stage + ': stable tag and running container match the intended pull',
+                self.expected_repo_digest in image['RepoDigests'] and
+                inspection['Image'] == image['Id'] == self.expected_image_id)
         ports = inspection['HostConfig']['PortBindings']
         udp_ports = {f'{p}/udp' for p in range(31000, 31004)}
         self.ck(stage + ': exactly matching TCP and bounded UDP mappings',
@@ -689,13 +708,26 @@ class Fixture:
                 self.name + ':backups')
 
     def exercise(self):
-        # Pull only inside the new daemon. Give each pull at least 90 seconds.
+        digest = self.resolve_stable_digest()
+        self.expected_repo_digest = f'{REPOSITORY}@{digest}'
+        self.evidence['expected_repo_digest'] = self.expected_repo_digest
+        self.save()
+        pull_args = ('pull', '--platform', 'linux/amd64', IMAGE)
         if self.args.use_host_docker_hub_auth:
-            host_docker('--host', f'tcp://{self.dind_ip}:2375', 'pull', '--platform',
-                        'linux/amd64', IMAGE, timeout=self.args.pull_timeout)
+            output = host_docker('--host', f'tcp://{self.dind_ip}:2375', *pull_args,
+                                 timeout=self.args.pull_timeout)
             self.configure_docker_hub_auth()
         else:
-            self.nested('pull', '--platform', 'linux/amd64', IMAGE, timeout=self.args.pull_timeout)
+            output = self.nested(*pull_args, timeout=self.args.pull_timeout)
+        self.ck('nested stable pull matches the upstream manifest',
+                re.findall(r'^Digest: (\S+)$', output, re.M) == [digest])
+        pulled = json.loads(self.nested('image', 'inspect', self.expected_repo_digest))[0]
+        self.expected_image_id = pulled['Id']
+        self.evidence['expected_image_id'] = self.expected_image_id
+        self.ck('immutable reference identifies the pulled linux/amd64 image',
+                self.expected_repo_digest in pulled['RepoDigests'] and
+                re.fullmatch(r'sha256:[0-9a-f]{64}', self.expected_image_id) and
+                (pulled['Os'], pulled['Architecture']) == ('linux', 'amd64'))
         env = [{'name': key, 'value': value} for key, value in ENV.items()]
         stack = self.api('POST', f'/stacks/create/standalone/repository?endpointId={self.endpoint_id}', {
             'Name': self.stack_name, 'RepositoryURL': self.template['repository']['url'],
@@ -824,7 +856,7 @@ def main():
     parser.add_argument('--keep', action='store_true',
                         help='retain running isolated fixture and helper processes for review')
     parser.add_argument('--use-host-docker-hub-auth', action='store_true',
-                        help='use existing host Docker Hub direct auth for nested image pulls; '
+                        help='use existing host Docker Hub direct auth for nested manifest lookup and pulls; '
                              'clear fixture registry credentials during cleanup')
     parser.add_argument('--port', type=int, default=0,
                         help='unused outer loopback Portainer HTTP port (default: ephemeral)')

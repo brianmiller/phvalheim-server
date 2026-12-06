@@ -1,6 +1,8 @@
 image:
   repository: theoriginalbrian/phvalheim-server
-  tag: latest
+  # Leave empty to use the chart's stable image version and digest.
+  # Set an explicit tag or tag@digest to override.
+  tag: ""
   pullPolicy: IfNotPresent
 
 # Required for UDP game port range 25000-26000

@@ -22,7 +22,12 @@ spec:
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          {{- $tag := .Values.image.tag }}
+          {{- if not $tag }}
+          {{- $digest := required "Chart annotation phvalheim.org/image-digest is required when image.tag is empty" (index .Chart.Annotations "phvalheim.org/image-digest") }}
+          {{- $tag = printf "%s@%s" .Chart.AppVersion $digest }}
+          {{- end }}
+          image: "{{ .Values.image.repository }}:{{ $tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: public
