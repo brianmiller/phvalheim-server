@@ -1,53 +1,92 @@
 #!/bin/bash
-# Build + tag + push :rc in ONE detached process.
-#
-# Why detached: a build started from an agent session dies with "context canceled"
-# when the session recycles mid-build. setsid + a stable log file survives that.
-#
-# Why a cached build rather than buildImage.sh's --no-cache + system prune: the
-# COPY layers invalidate on the changed files anyway, and the real check is
-# verifying the markers INSIDE the pushed image (done at the end here), not
-# trusting the build flags. It is also far less disk I/O on this host.
-#
 #   setsid nohup dev_tools/buildRcDetached.sh > /dev/null 2>&1 &
 #   tail -f /tmp/phvalheim-rc-build.log
+#
+# TAG defaults to dev. Use TAG=rc only when that channel is authorized.
+# Stable requires PHV_RELEASE_ISSUE. Use TAG=latest EXTRA_TAGS="X.YZ" for stable only,
+# or TAG=rc EXTRA_TAGS="X.YZ latest" (optionally append dev) to publish rc as well.
 
-set -u
-LOG=/tmp/phvalheim-rc-build.log
+set -euo pipefail
+TMPDIR=$(realpath -- "${TMPDIR:-/tmp}")
+LOG="$TMPDIR/phvalheim-rc-build.log"
 REPO="${PHV_BUILD_REPO:-/mnt/wopr/development/brian/phvalheim-server}"
-# The tag this build is pushed to. :dev unless told otherwise. :rc is a LIVE channel that real
-# operators run, and the push below happens BEFORE the verify, so whatever TAG names receives
-# an unverified image first. A build reaches :rc only when the user has watched the :dev image
-# run and says so, in those words:
-#
-#   TAG=rc setsid nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &
-#
-# (2.56: a work-in-progress build went to :rc because this defaulted to rc.)
-TAG="${TAG:-dev}"
-IMAGE=theoriginalbrian/phvalheim-server:$TAG
-
-# Release promotion. Set to the extra tags this build should ALSO become, e.g.
-#
-#   TAG=rc EXTRA_TAGS="2.45 latest" setsid nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &
-#
-# Promotion is refused unless TAG=rc: a version tag or :latest must come from the release
-# channel's build, never from a :dev work-in-progress.
-#
-# They are pushed only after the in-image verify prints IMAGE VERIFY OK, and the verify
-# is what decides -- not the build exit status, because the verify deliberately reports
-# failure with an echo rather than a non-zero exit so the log always shows every marker.
-# Promoting by rebuilding rather than `docker tag`-ing a previous :rc is deliberate too:
-# a retag would ship whatever :rc happened to contain, which is not necessarily this
-# commit. Same source, same image, all three tags.
+IMAGE_REPO=theoriginalbrian/phvalheim-server
+TAG="${TAG-dev}"
 EXTRA_TAGS="${EXTRA_TAGS:-}"
-if [ -n "$EXTRA_TAGS" ] && [ "$TAG" != "rc" ]; then
-	echo "EXTRA_TAGS='$EXTRA_TAGS' needs TAG=rc (got TAG=$TAG); a :dev build is never promoted. Nothing built."
-	exit 1
-fi
 
+die() { echo "$*" >&2; exit 1; }
+
+# Protect the shared log and Scout reports until the final log entry.
+exec 9>>"$TMPDIR/phvalheim-rc-build.lock"
+flock -n 9 || die "Another PhValheim image build holds the release lock."
 exec > "$LOG" 2>&1
 echo "=== started $(date -u) ==="
-cd "$REPO" || exit 1
+work=$(mktemp -d "$TMPDIR/phvalheim-build.XXXXXXXXXX")
+cleanup() {
+    local status=$?
+    rm -rf -- "$work"
+    if [[ $status != 0 ]]; then echo "=== done FAILED ==="; fi
+    flock -u 9
+    exit "$status"
+}
+trap cleanup EXIT
+
+script=$(realpath -- "${BASH_SOURCE[0]}")
+cd -- "$REPO"
+REPO=$PWD
+case "$TAG" in
+    dev|rc) live_tags=("$TAG") ;;
+    latest)
+        [[ -n $EXTRA_TAGS ]] || die "TAG=latest requires the numeric version in EXTRA_TAGS."
+        live_tags=()
+        ;;
+    *) die "TAG must be dev, rc or latest (got '$TAG')." ;;
+esac
+
+if [[ -n $EXTRA_TAGS ]]; then
+    [[ $TAG != dev ]] || die "Stable EXTRA_TAGS require TAG=rc or TAG=latest."
+    [[ ${PHV_RELEASE_ISSUE:-} =~ ^[1-9][0-9]*$ ]] || die "Stable publication requires a numeric PHV_RELEASE_ISSUE."
+    dirty=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+    [[ -z $dirty ]] || die "Stable publication requires a clean source tree, including untracked files."
+    # Git status omits ignored files. Reject them in the Dockerfile's COPY sources too.
+    untracked=$(git ls-files --others -- container Dockerfile .dockerignore LICENSE)
+    [[ -z $untracked ]] || die "Stable publication has untracked Docker build inputs."
+
+    # Build and check the freshly fetched commit in a private checkout. Local
+    # remotes, concurrent worktree edits and ignored files cannot supply layers.
+    head=$(git rev-parse --verify HEAD)
+    git clone --quiet --depth 1 --single-branch --branch master --no-tags \
+        https://github.com/brianmiller/phvalheim-server.git "$work/source"
+    cd "$work/source"
+    REPO=$PWD
+    upstream=$(git rev-parse --verify refs/remotes/origin/master^{commit})
+    [[ $head == "$upstream" ]] || die "Stable source $head differs from canonical master $upstream."
+    cmp -s -- "$script" dev_tools/buildRcDetached.sh || die "The running builder differs from canonical master."
+    echo "=== stable source SHA: $upstream ==="
+fi
+
+EXPECT_VER=$(sed -n 's/^ENV phvalheimVersion=//p' Dockerfile)
+[[ -n $EXPECT_VER ]] || die "Missing Dockerfile phvalheimVersion."
+if [[ -n $EXTRA_TAGS ]]; then
+    [[ $EXPECT_VER =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "Stable publication requires a numeric Dockerfile version."
+    read -r -a extras <<< "${EXTRA_TAGS//$'\n'/ }"
+    declare -A requested=(["$TAG"]=1)
+    for tag in "${extras[@]}"; do
+        case "$tag" in
+            "$EXPECT_VER") ;;
+            latest|dev) [[ $TAG == rc ]] || die "TAG=latest only accepts $EXPECT_VER in EXTRA_TAGS." ;;
+            *) die "Unauthorized extra tag '$tag'." ;;
+        esac
+        [[ ! ${requested[$tag]+present} ]] || die "Duplicate extra tag '$tag'."
+        requested[$tag]=1
+    done
+    [[ ${requested[$EXPECT_VER]:-} && ${requested[latest]:-} ]] || die "Stable EXTRA_TAGS must include $EXPECT_VER and latest."
+    live_tags+=("$EXPECT_VER" latest)
+    if [[ ${requested[dev]:-} ]]; then live_tags+=(dev); fi
+    bash dev_tools/check-whatsnew.sh --stable
+    bash dev_tools/check-release-refs.sh
+    python3 dev_tools/check-release-catalog.py "$EXPECT_VER" "$PHV_RELEASE_ISSUE"
+fi
 
 # Self-check before anything expensive.
 #
@@ -70,39 +109,35 @@ cd "$REPO" || exit 1
 # FIRED, on a payload with no apostrophes in it: its awk anchored on the docker-run line,
 # which the restructure moved to the bottom, so it counted the wrong region. A guard that
 # outlives the thing it guards does not fail safe, it fails confusing.
-badDelim=$(awk 'f && /^PHVVERIFYEOF$/{c++} /^cat > "\$VERIFY_SH" <<.PHVVERIFYEOF.$/{f=1} END{print c+0}' "$0")
+badDelim=$(awk 'f && /^PHVVERIFYEOF$/{c++} /^cat > "\$VERIFY_SH" <<.PHVVERIFYEOF.$/{f=1} END{print c+0}' "$script")
 if [ "${badDelim:-0}" -ne 1 ]; then
 	echo "REFUSING TO BUILD: found $badDelim lines matching the heredoc delimiter, expected exactly 1."
 	echo "A payload line equal to PHVVERIFYEOF truncates the verify silently."
-	echo "=== done FAILED ==="
 	exit 1
 fi
 echo "=== verify payload delimiter check: clean ==="
 
-echo "=== building $IMAGE ==="
+candidate="$IMAGE_REPO:candidate-$(cat /proc/sys/kernel/random/uuid)"
+echo "=== building $candidate for ${live_tags[*]} ==="
 # SECURITY_REFRESH re-runs the Dockerfile's late apt upgrade once per UTC day (see the
 # Dockerfile); the build itself fails on a php8.1-fpm older than the PHP2Shell fix.
 # --pull (2.58): without it a cached build keeps whatever ubuntu:jammy it pulled months ago;
 # the base image alone carried 13 findings that the current jammy tag had already dropped.
-docker buildx build --pull --network=host --build-arg SECURITY_REFRESH="$(date -u +%F)" -t "$IMAGE" . || { echo "BUILD FAILED"; echo "=== done FAILED ==="; exit 1; }
+docker buildx build --load --provenance=false --pull --network=host \
+    --build-arg SECURITY_REFRESH="$(date -u +%F)" -t "$candidate" .
+IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$candidate")
+[[ $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid local image ID: $IMAGE_ID"
+echo "=== verifying $IMAGE_ID (Dockerfile version $EXPECT_VER) ==="
 
 # The APT VEX assessment is valid only with the shipped retry mitigation.
 # Check the actual image before publishing or applying the assessment.
-apt_retry_setting=$(docker run --rm --entrypoint apt-config "$IMAGE" shell retries Acquire::Retries)
+apt_retry_setting=$(docker run --rm --entrypoint apt-config "$IMAGE_ID" shell retries Acquire::Retries)
 if [ "$apt_retry_setting" != "retries='0'" ]; then
     echo "APT retry mitigation missing; refusing to publish or apply its VEX assessment."
-    echo "=== done FAILED ==="
     exit 1
 fi
 echo "=== APT retry mitigation verified in image ==="
 
-echo "=== pushing ==="
-docker push "$IMAGE" || { echo "PUSH FAILED"; echo "=== done FAILED ==="; exit 1; }
-
-echo "=== verifying the fixes are INSIDE the pushed image ==="
-# Trust bytes in the image, not the build output.
-EXPECT_VER=$(sed -n 's/^ENV phvalheimVersion=//p' Dockerfile | head -1)
-echo "=== expecting image version $EXPECT_VER (read from Dockerfile) ==="
 # The verify payload is written to a FILE and mounted, not passed as an argv string.
 #
 # It used to be one `sh -c '...'` argument. On 2026-10-01 it crossed 128 KiB -- the Linux
@@ -119,7 +154,7 @@ echo "=== expecting image version $EXPECT_VER (read from Dockerfile) ==="
 # Apostrophes are now safe in the payload. The old rule existed only because of the single
 # quoting; it is kept in the marker comments anyway, because reverting this would silently
 # reinstate the hazard.
-VERIFY_SH=/tmp/phvalheim-rc-verify.sh
+VERIFY_SH="$work/phvalheim-rc-verify.sh"
 cat > "$VERIFY_SH" <<'PHVVERIFYEOF'
   # 2.63 issue #161: execute the shipped reference policy, without touching world data.
   v63harvestReferences=0
@@ -4611,7 +4646,7 @@ PHV263PHP
     && [ "$v62flatpakRecommended" = "1" ] && [ "$v62flatpakPanel" = "1" ] && [ "$v62entryAssets" = "1" ] && [ "$v62entryCard" = "1" ] && [ "$v62entryLegacy" = "1" ] && [ "$v62entryPages" = "2" ] \
     && [ "$v62loginSetting" = "1" ] && [ "$v62loginSelector" = "1" ] && [ "$v62loginDefault" = "1" ] && [ "$v62joinOverview" = "1" ] && [ "$v62playersOverview" = "1" ] \
     && [ "$v63harvestReferences" = "1" ] \
-    && echo "IMAGE VERIFY OK" || { echo "IMAGE VERIFY FAILED"; nameTheFailures; }
+    && echo "IMAGE VERIFY OK" || { echo "IMAGE VERIFY FAILED"; nameTheFailures; exit 1; }
 PHVVERIFYEOF
 
 # Refuse to proceed on a truncated payload rather than verify a fraction of it and pass.
@@ -4619,7 +4654,6 @@ verifyBytes=$(wc -c < "$VERIFY_SH")
 echo "=== verify payload is $verifyBytes bytes (mounted, not argv) ==="
 if [ "$verifyBytes" -lt 10000 ]; then
   echo "IMAGE VERIFY FAILED -- the verify payload is only $verifyBytes bytes; it did not assemble"
-  echo "=== done FAILED ==="
   exit 1
 fi
 
@@ -4633,21 +4667,21 @@ fi
 # rather than skip it. SCOUT_MAX_CH=<n> raises the bar for a knowingly accepted finding; the
 # log records the number either way.
 SCOUT_CH=unavailable
-SCOUT_SARIF=/tmp/phvalheim-scout-$TAG.sarif.json
+SCOUT_SARIF="$TMPDIR/phvalheim-scout-$TAG.sarif.json"
 if docker scout version >/dev/null 2>&1; then
-	echo "=== docker scout cves on $IMAGE (critical+high) ==="
+	echo "=== docker scout cves on $IMAGE_ID (critical+high) ==="
 	rm -f "$SCOUT_SARIF"
 	# Preserve the raw report. Only exact package/CVE pairs with upstream evidence
 	# in the reviewed VEX document are excluded; new findings still fail the gate.
-	docker scout cves "$IMAGE" --format sarif --output "/tmp/phvalheim-scout-$TAG-raw.sarif.json" >/dev/null 2>&1
+	docker scout cves "local://$IMAGE_ID" --format sarif --output "$TMPDIR/phvalheim-scout-$TAG-raw.sarif.json" >/dev/null 2>&1
 	# Applicability is tied to these exact binaries, not just shared Go module versions.
-	if ! docker run --rm -i --entrypoint sha256sum "$IMAGE" -c - < "$REPO/docs/security/remote-access-binaries.sha256"; then
+	if ! docker run --rm -i --entrypoint sha256sum "$IMAGE_ID" -c - < "$REPO/docs/security/remote-access-binaries.sha256"; then
 		echo "Provider binaries changed; reassess the VEX before publishing."
 		exit 1
 	fi
 	SCOUT_VEX=(--vex-location "$REPO/docs/security/remote-access.vex.json" --vex-author 'PhValheim development assessment' --only-vex-affected)
 	echo "=== Applying documented exact-version VEX assessments: docs/security/remote-access.vex.json ==="
-	if docker scout cves "$IMAGE" "${SCOUT_VEX[@]}" --format sarif --output "$SCOUT_SARIF" >/dev/null 2>&1 && [ -s "$SCOUT_SARIF" ]; then
+	if docker scout cves "local://$IMAGE_ID" "${SCOUT_VEX[@]}" --format sarif --output "$SCOUT_SARIF" >/dev/null 2>&1 && [ -s "$SCOUT_SARIF" ]; then
 		SCOUT_CH=$(python3 - "$SCOUT_SARIF" <<'PHVSCOUTEOF'
 import json, sys
 s = json.load(open(sys.argv[1])); run = s['runs'][0]
@@ -4660,7 +4694,7 @@ for r in run.get('results', []):
 print(len(seen))
 PHVSCOUTEOF
 )
-		docker scout cves "$IMAGE" "${SCOUT_VEX[@]}" --only-severity critical,high --format packages 2>/dev/null | grep -vE '^\s*$' | head -40
+		docker scout cves "local://$IMAGE_ID" "${SCOUT_VEX[@]}" --only-severity critical,high --format packages 2>/dev/null | awk 'NF && ++lines <= 40'
 	else
 		SCOUT_CH=scanfailed
 	fi
@@ -4671,31 +4705,44 @@ if [ "$SCOUT_MAX_CH" != "0" ] && [ "$SCOUT_CH" -le "$SCOUT_MAX_CH" ] 2>/dev/null
 	SCOUT_CH=0
 fi
 echo "=== scout critical+high=$SCOUT_CH (want 0) ==="
+verify_status=0
 docker run --rm -e EXPECT_VER="$EXPECT_VER" -e SCOUT_CH="$SCOUT_CH" \
   -v "$VERIFY_SH":/phvalheim-verify.sh:ro \
-  --entrypoint sh "$IMAGE" /phvalheim-verify.sh
+  --entrypoint sh "$IMAGE_ID" /phvalheim-verify.sh > "$work/verify.log" || verify_status=$?
+cat "$work/verify.log"
+if (( verify_status != 0 )); then exit "$verify_status"; fi
+sed -n '$p' "$work/verify.log" | cmp -s - <(printf 'IMAGE VERIFY OK\n') || die "Missing final IMAGE VERIFY OK line."
+
+# Only this nonlive tag is pushed from the daemon. Pin the exact remote
+# manifest bytes, then verify that the immutable reference resolves to the
+# config ID that ran the checks. An image index has no config and fails closed.
+docker tag "$IMAGE_ID" "$candidate"
+docker push "$candidate"
+remote_digest() {
+    docker buildx imagetools inspect --raw "$1" | sha256sum | awk '{print "sha256:" $1}'
+}
+digest=$(remote_digest "$candidate")
+verified="$IMAGE_REPO@$digest"
+docker buildx imagetools inspect --raw "$verified" > "$work/manifest.json"
+manifest_hash=$(sha256sum < "$work/manifest.json")
+[[ sha256:${manifest_hash%% *} == "$digest" ]] || die "Registry returned different manifest bytes for $verified."
+config=$(jq -er '
+    select(.schemaVersion == 2 and (has("manifests") | not) and (.layers | type == "array"))
+    | .config.digest
+' "$work/manifest.json") || die "Expected a single image manifest at $verified."
+[[ $config == "$IMAGE_ID" ]] || die "Registry config $config differs from tested image $IMAGE_ID."
 
 echo "=== digest ==="
-docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE"
-
-# Promote, but only on a verified image.
-#
-# The verify above reports its result with an echo, not an exit status, so the ONLY honest
-# signal is the marker in this log. Grepping for it means a build whose verify failed --
-# or whose verify was truncated and never ran -- cannot become :latest.
-if [ -n "$EXTRA_TAGS" ]; then
-	if grep -q "IMAGE VERIFY OK" "$LOG"; then
-		for t in $EXTRA_TAGS; do
-			dst="${IMAGE%:*}:$t"
-			echo "=== promoting -> $dst ==="
-			docker tag "$IMAGE" "$dst"    || { echo "TAG FAILED $dst"; echo "=== done FAILED ==="; exit 1; }
-			docker push "$dst"            || { echo "PUSH FAILED $dst"; echo "=== done FAILED ==="; exit 1; }
-			docker inspect --format "{{index .RepoDigests 0}}" "$dst"
-		done
-	else
-		echo "NOT PROMOTING: the image did not verify, so $EXTRA_TAGS were left alone."
-		echo "=== done FAILED ==="
-		exit 1
-	fi
+echo "$verified"
+if [[ -n $EXTRA_TAGS ]]; then
+    python3 dev_tools/check-release-catalog.py "$EXPECT_VER" "$PHV_RELEASE_ISSUE" --digest "$digest"
 fi
+for tag in "${live_tags[@]}"; do
+    dest="$IMAGE_REPO:$tag"
+    echo "=== publishing $dest from $verified ==="
+    docker buildx imagetools create --prefer-index=false --tag "$dest" "$verified"
+    actual=$(remote_digest "$dest")
+    [[ $actual == "$digest" ]] || die "$dest resolved to $actual, expected $digest."
+    echo "=== confirmed $dest @ $actual ==="
+done
 echo "=== done $(date -u) ==="

@@ -18,13 +18,9 @@ that was known to be wrong, because the correction landed in one place and not t
 If anything you learn while shipping belongs in the procedure, edit `docs/RELEASING.md`.
 Do not add it here.
 
-Three things that are worth knowing before you even open the file, because they decide
-whether the rest of it is being followed at all:
-
-- `dev_tools/buildRcDetached.sh` is the only build path. Run it detached (`setsid nohup`).
-- `IMAGE VERIFY OK` in `/tmp/phvalheim-rc-build.log` is the only honest success signal, and it
-  only means something if you added markers for the release you are shipping.
-- Nothing reaches `:latest` that the maintainer has not watched run. Ship `--prerelease`.
+Follow [the release procedure](../../docs/RELEASING.md) for Brian's authorization, publication
+from the verified immutable manifest, and the final registry check that each authorized tag
+resolves to that manifest's digest.
 
 This repository is **public**. See the Secrets and safety section at the end of
 `docs/RELEASING.md` before you commit anything.
