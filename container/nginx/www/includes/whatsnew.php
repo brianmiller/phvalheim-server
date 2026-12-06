@@ -12,10 +12,10 @@
 function whatsNewNotes() {
     return [
         '2.63' => [
-            '<b>2.63 development build (:dev).</b> This is not a stable release.',
+            '<b>2.63 stable: Hugin&rsquo;s Vibes installation fix.</b> Current game builds can now complete reference preparation when optional DLLs are absent.',
             '<b>Hugin&rsquo;s Vibes accepts current game builds</b> without the optional <code>System.Memory.dll</code> and <code>System.Runtime.CompilerServices.Unsafe.dll</code> references; required game and Unity assemblies are still checked (#161).',
             '<b>Reference refresh removes outdated optional copies</b> when the selected game build no longer supplies them, and reports incomplete refreshes.',
-            '<b>To retry a failed Vibes install:</b> update/recreate the PhValheim server container with this development build, preserving its data volume, then retry installation. Updating a world alone does not apply this fix. Existing workshops can use the normal re-harvest action when needed.',
+            '<b>To retry a failed Vibes install:</b> pull 2.63 and recreate the PhValheim server container, preserving both <code>/opt/stateful</code> and <code>/opt/stateful/backups</code> mounts, then retry installation. Updating a world alone does not apply this fix. Existing workshops can use <b>Re-harvest</b> when needed.',
         ],
         '2.62' => [
             '<b>The Gate handles large world lists.</b> World selectors wrap into readable rows instead of squeezing every world into one desktop row. Pull and recreate the container, then reload the player website; no world or client update is needed for this layout fix.',
