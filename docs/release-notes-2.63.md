@@ -1,8 +1,22 @@
 # v2.63 — Hugin's Vibes installation on current Valheim
 
-Release date: 2026-12-06. Prepared release documentation for stable publication;
-this source does not establish that publication or deployment has occurred. The
-final stable image digest is pending publication and verification.
+Release date: 2026-12-06. The final stable image was published and verified at
+**2026-12-06 20:08:37 UTC**. Docker Hub tags
+`theoriginalbrian/phvalheim-server:rc`, `:2.63` and `:latest` resolve to the same
+manifest:
+
+`sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9`
+
+The verified image ID is
+`sha256:b471fc20c6f2a218ff887a23081cbbd9889af8afc6213eae55559bacfc32dc42`.
+The build used source `5c11b1df`, with image inputs identical to `3c05f589`.
+The detached builder completed with **IMAGE VERIFY OK**; Docker Scout reported
+**0 critical / 0 high** findings in its assessment.
+
+Image publication is separate from source and documentation website publication.
+[PR #162](https://github.com/brianmiller/phvalheim-server/pull/162) remains open and
+unmerged, pending Brian Miller's explicit approval. No operator container was
+deployed as part of this release validation.
 
 ## Changes
 
@@ -19,13 +33,16 @@ another world. Incomplete harvests report failure and invalidate stale success
 manifests rather than presenting the workshop as ready.
 
 Build Pak **1.0.0** is unchanged. The PhValheim client and Companion are unchanged.
-The tested candidate also contains **54 Ubuntu package updates** relative to the
-2.62 base, including PHP, MySQL, nginx, OpenSSL and glibc. Broad smoke checks passed;
-that coverage is not exhaustive validation of every updated package or workload.
+The stable image retains **54 Ubuntu package updates** relative to the 2.62 base,
+including PHP, MySQL, nginx, OpenSSL and glibc. Its package versions match the tested
+development candidate; application-file SHA comparisons differ only in the stable
+What's New text. Broad smoke checks passed; that coverage is not exhaustive
+validation of every updated package or workload.
+
+All five stable **Client 2.0.19** delivery assets were verified. This server release
+makes no client, Companion or Build Pak change.
 
 ## Update
-
-After stable publication:
 
 1. Pull `theoriginalbrian/phvalheim-server:2.63` (or `:latest` after verifying it
    identifies 2.63) and recreate the container with the same settings and persistent
@@ -45,9 +62,12 @@ including Client 2.0.18 for overlay controls and personal web settings.
 
 ## Validation evidence
 
+### Prior development validation
+
 The following records describe the tested development candidate and implementation
 in PR #162, based on source revision
-`8153dabafd4c63ba65b09c8c768319a90b511eee`; they do not certify a future stable image.
+`8153dabafd4c63ba65b09c8c768319a90b511eee`. These checks were not all rerun against
+the final stable image.
 Brian confirmed that development works and authorized stable promotion. That report
 does not identify a particular gameplay or AI test.
 
@@ -68,6 +88,35 @@ does not identify a particular gameplay or AI test.
   transactions, export/import and restart persistence, rsync/ZIP operations and SSL.
   These are broad smoke results, not 20 independent functional scenarios.
 
+### Final stable image validation
+
+The following checks were rerun against the published stable image identified above:
+
+- General component smoke validation recorded **20 passing records**, including
+  **two metadata/cleanup records**. This is not 20 independent functional scenarios.
+- Portainer integration completed with **80 passed / 0 failed**.
+- A direct **2.62 → 2.63 upgrade and subsequent restart** preserved the selected SQL
+  data and filesystem markers in a disposable fixture. It used a synthetic world;
+  no actual world save or gameplay was exercised.
+
+### Catalog and deployment status
+
+[Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) tracks the
+remaining catalog work, owned by Brian Miller (@brianmiller). Image publication
+does not complete catalog acceptance or establish deployment:
+
+- Portainer sources have a prepared 2.63 pin; existing upstream
+  [PR #292](https://github.com/portainer/templates/pull/292) still awaits acceptance.
+- TrueNAS currently selects **2.62**, catalog **1.0.3**. Initial
+  [PR #6264](https://github.com/truenas/apps/pull/6264) is merged, but no 2.63 catalog PR exists yet. The normal two-day Renovate discovery
+  window ends **2026-12-08 20:08:37 UTC**; Brian owns follow-up in issue #163. See
+  the [TrueNAS update guidance](https://github.com/brianmiller/phvalheim-server/blob/master/docs/truenas/updates.md).
+- Unraid XML needs no change because its image reference implicitly uses `latest`.
+- Helm lint and rendering passed; the guide change awaits merge.
+
+No native Unraid, TrueNAS or Kubernetes deployment was tested. The passing
+Portainer and disposable Docker checks do not establish those platform results.
+
 ## Known limitations
 
 - Public-security integration remains **53 passed / 1 failed** on the jQuery check;
@@ -80,6 +129,6 @@ does not identify a particular gameplay or AI test.
   and no NFS-specific retest. The passing installer fixture used local persistent
   Docker log storage after an earlier NFS log-close failure; successful installation
   does not establish NFS log-storage compatibility.
-- Stable image verification and production catalog reconciliation are separate
-  publication work under [issue #155](https://github.com/brianmiller/phvalheim-server/issues/155).
-  No final stable digest or catalog-completion claim is made here.
+- Production catalog reconciliation remains open under
+  [issue #163](https://github.com/brianmiller/phvalheim-server/issues/163); published
+  images do not imply catalog completion, source/docs merge or operator deployment.
