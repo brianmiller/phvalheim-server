@@ -205,7 +205,8 @@ The [Helm pin workflow](../.github/workflows/update-helm-pin.yml) opens a pull
 request for review when the stable image pin changes. The repository must allow
 GitHub Actions to create pull requests. [Issue #166](https://github.com/brianmiller/phvalheim-server/issues/166).
 
-1. A GitHub `release` event of type `published` or `edited` triggers the workflow.
+1. A GitHub `release` event of type `published`, `released`, or `edited` triggers the workflow.
+   The `released` event includes promotion of an existing prerelease to stable.
    For a retry or same-version recut, manually run `workflow_dispatch` from `master`. In either case,
    only the current latest published stable GitHub release qualifies. Confirm its
    numeric Docker tag and `:latest` both resolve to the verified release manifest

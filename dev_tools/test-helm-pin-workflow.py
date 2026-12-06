@@ -168,8 +168,8 @@ class HelmPinWorkflow(unittest.TestCase):
     def git(self, *args):
         return git(*args, cwd=self.repo, env=self.env)
 
-    def run_event(self, *, release=None, success=True):
-        (self.state / "event").write_text(json.dumps({"action": "published", "release": release or self.release}))
+    def run_event(self, *, action="published", release=None, success=True):
+        (self.state / "event").write_text(json.dumps({"action": action, "release": release or self.release}))
         log = self.state / "calls"
         log.write_text("")
         outputs = self.state / "outputs"
@@ -225,6 +225,19 @@ class HelmPinWorkflow(unittest.TestCase):
         self.assertIn(["GET", "pulls"], self.calls)
         self.assertTrue(all(row[0] in ("GET", "inspect") for row in self.calls), self.calls)
         self.assertEqual(self.git("rev-parse", branch), head)
+
+    def test_released_promotion_creates_pr(self):
+        workflow = (ROOT / ".github/workflows/update-helm-pin.yml").read_text()
+        self.assertIn("\non:\n  release:\n    types: [published, released, edited]\n", workflow)
+        guard = re.search(r"^  propose:\n    if: >-\n((?:      [^\n]+\n)+)", workflow, re.M)
+        self.assertIsNotNone(guard, "missing propose job condition")
+        self.assertIn("github.event_name == 'release' && !github.event.release.draft && "
+                      "!github.event.release.prerelease", " ".join(guard[1].split()))
+
+        self.run_event(action="released")
+        base, head = json.loads((self.state / "pr").read_text())
+        self.assertEqual(base, "master")
+        self.assertEqual(self.git("diff", "--name-only", base, head), str(CHART))
 
     def test_outdated_event(self):
         self.run_event(release=dict(self.release, id=16))
