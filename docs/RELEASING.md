@@ -1,256 +1,213 @@
 # Releasing PhValheim Server
 
-Build, verify inside the image, tag, publish.
+Brian Miller (`@brianmiller`) controls official releases. For a stable release, merge
+the approved revision into canonical `master` first. Build from the merged commit,
+verify that exact image, then publish only the authorized channels. The Git release
+tag identifies the commit that supplied the Docker build context.
 
-This file exists because the same handful of mistakes kept recurring, each one caught late or
-by the maintainer rather than by the person shipping. **Every rule below is here because it
-was broken on a real release** — the parenthetical is which one. They are not style
-preferences; each cost a bad build, a wrong image on Docker Hub, or a false all-clear.
+In 2.63 the image was built at `5c11b1df`, the Git tag pointed at `9e09d310`, and
+the approved PR merged at `0187a877` after publication. The release issue preserves
+those identities and the catalog results. [2.63 release record](https://github.com/brianmiller/phvalheim-server/issues/163)
+and [release-order follow-up](https://github.com/brianmiller/phvalheim-server/issues/164).
 
-It is written to be followed by a person or by an agent. Claude Code users get it as the
-`phvalheim-release` subagent, which reads this file — there is only ever one copy of the
-procedure, so the two cannot drift apart.
+## Prepare the release PR
 
-**Before anything else, if you are contributing:** this repository is **public**. Read
-[Secrets and safety](#secrets-and-safety) at the bottom before your first commit.
+1. Confirm the target version with Brian. Update the Dockerfile, the matching entry in
+   `container/nginx/www/includes/whatsnew.php`, the changelog and release notes. Describe
+   what operators will see in the finished revision. For stable, check that the rendered
+   card and operator guidance describe the stable version and its upgrade steps.
+   In 2.42 a missing entry left the upgrade modal empty. In 2.47 the draft changelog described internals that had already
+   been replaced.
+2. Review the README release callout, the landing page and release link
+   (`website/docs/index.md`), and the example tag and version-specific operator note in
+   `website/docs/host/updating.md`. In 2.61 the README and landing page still announced
+   2.59. Check the portal, admin guidance and client-download fallbacks for affected
+   instructions. Record reviewed paths, any updates and their reasons in the PR.
+   [Documentation and status review](../CONTRIBUTING.md#always-review-dynamic-pages-and-status-content).
+3. Add markers for this release to `dev_tools/buildRcDetached.sh`. Three 2.47 candidates
+   passed only older releases' checks. Pair a positive control with a check that the old
+   behavior is gone. Match executable code and specific modes so comments or unrelated
+   callers cannot satisfy a marker. Keep older releases' assertions meaningful.
+   Dry-run the probes against the source and check their installed paths. For example,
+   `container/cron.d/` becomes `/etc/cron.d/` in the image. The verifier mounts a file
+   written with a quoted heredoc. Reserve the standalone `PHVVERIFYEOF` line for its
+   closing delimiter so the full payload reaches the container.
+4. Run `bash dev_tools/run-oracles.sh --standalone` and the change-specific tests.
+   Confirm a regression test fails with the bug present. Compare any unexpected failure
+   with a clean baseline. Run `python3 dev_tools/check-client-delivery.py` with PHP,
+   Python and authenticated GitHub CLI. It checks the five Windows/Linux package links
+   against the published assets and checksums. Record macOS installer or gameplay tests
+   separately when applicable.
+5. Link the release issue and complete the catalog plan below for every stable version
+   and same-version stable recut. Include the exact PR head SHA and requested image
+   channels when seeking Brian's approval.
 
-# The one-paragraph version
+## Production release catalog checklist
 
-Build detached with `dev_tools/buildRcDetached.sh`. It builds, pushes **`:dev`** (the default;
-`TAG=rc` pushes the live release channel), then greps the markers **inside the pushed image**
-and only promotes extra tags if that says `IMAGE VERIFY OK`. **`:rc` is a live channel that
-real operators run: build to it only when the user has watched the `:dev` image run and asks
-for `:rc` in those words.** (2.56: a work-in-progress build landed on `:rc` because the script
-defaulted to it; it had to be rolled back to the 2.55 digest.) Your job is to make sure the markers actually cover the release you are
-shipping, that the user-facing notes describe what shipped, and that nothing reaches
-`:latest` that the user has not watched run.
+Put **one four-column table in the body of the release GitHub issue**, using the row
+names and headings below. This example shows planning for 2.63. Substitute the actual
+target version, owners and evidence. Before building, the final registry manifest
+digest is unknown. A concrete plan and an owner for each catalog are sufficient at
+this stage. [Receipt format in issue #163](https://github.com/brianmiller/phvalheim-server/issues/163)
+and [catalog inventory in issue #155](https://github.com/brianmiller/phvalheim-server/issues/155).
 
-# Before you build
+| Catalog | Target / final manifest | Owner | Evidence and remaining action |
+| --- | --- | --- | --- |
+| Portainer | 2.63 / Pending final digest | @brianmiller | Update the Compose pin after publication, validate the stack and feed, and review the existing upstream submission. |
+| TrueNAS | 2.63 / Pending final digest | @brianmiller | Check the Renovate update against the published manifest and track catalog availability. |
+| Unraid Community Apps | 2.63 / Pending final digest | @brianmiller | Inspect the XML repository, ports and mounts, then verify which image its rolling reference selects. |
+| Helm / Kubernetes | 2.63 / Pending final digest | @brianmiller | Lint and render the chart with the intended tag and pull policy, and record the image used for upgrade testing. |
 
-**0. Plan every production catalog update.** Before building a stable version change or
-same-version stable recut, complete the inventory/planning checkpoint in the
-[mandatory production catalog checklist](#production-release-catalog-checklist).
-Prepare required source changes before stable promotion; record the final digest only
-after the actual stable image is published and verified.
+Use the same four receipts throughout the release. Plan source changes that can be
+reviewed before the build and identify the pins and documentation that need the final
+digest. Record a reason and supporting evidence for any catalog that needs no edit.
 
-**1. Add What's New entries.** `container/nginx/www/includes/whatsnew.php`, keyed by version.
-`dev_tools/check-whatsnew.sh` fails the release without them. Run it. A missing entry is
-invisible at runtime — the modal just shows nothing — so the gate is the only thing that
-catches it. (2.42)
+- **Portainer.** Check the [Compose stack](../portainer/docker-compose.yml), [v3 feed](../portainer/templates.json)
+  and [install guide](../website/docs/start/portainer.md). The stack carries the numeric
+  tag and digest. The feed's `version` is its schema. Check the upstream entry and
+  update an existing submission while open. [Portainer templates PR #292](https://github.com/portainer/templates/pull/292).
+- **TrueNAS.** Check the actual Renovate PR and selected digest, including same-version
+  recuts. Match `app_version` to the stable version and increment the catalog version
+  when the image or wrapper changes. Follow the two-day discovery window and urgent
+  update procedure. [TrueNAS updates](truenas/updates.md).
+- **Unraid.** Inspect the template's `Repository`, ports, mounts and settings. For
+  implicit `latest`, verify which digest a pull selects. Record any native store or
+  upgrade checks still outstanding. [Template XML](https://github.com/brianmiller/docker-templates/blob/master/phvalheim-server/phvalheim-server.xml)
+  and [Unraid guide](../website/docs/start/other-platforms.md#unraid).
+- **Helm.** Reconcile `appVersion`, the image tag, pull policy and upgrade guidance.
+  Increment the chart package version when its contents change. With `IfNotPresent`,
+  nodes may reuse a cached image, and moving `latest` alone does not roll existing pods.
+  [Chart metadata](../helm/phvalheim/Chart.yaml), [defaults](../helm/phvalheim/values.yaml)
+  and [Kubernetes guide](../website/docs/start/other-platforms.md#kubernetes--k3s).
 
-**1b. Update the public-facing version references.** The README's "Latest" callout, the
-landing page's "New in" line and release-notes link (`website/docs/index.md`, deployed to
-GitHub Pages by the Documentation workflow on every master push), and the updating guide's
-example tag and "For X.YZ" note (`website/docs/host/updating.md`). Run
-`dev_tools/check-release-refs.sh`; it reads the Dockerfile version and fails when any of
-them is missing or still names an older release. Nothing in the build or release path reads
-those files, so this gate is the only thing that catches it. 2.61 shipped with the README and
-the landing page still announcing 2.59. (2.61)
+## Merge and check the stable source
 
-**2. Add verify markers for THIS release to `dev_tools/buildRcDetached.sh`.** Do this even
-if the code is finished and tested. A release with no markers verifies nothing, and the
-script will still print `IMAGE VERIFY OK` — it is only checking the previous releases'
-markers, all of which still pass. 2.47 shipped three release candidates that way before
-anyone noticed the file had zero 2.47 checks in it.
+Brian must explicitly approve the precise PR revision before it enters
+`brianmiller/phvalheim-server` on `master`. A change to the reviewed revision requires
+renewed approval. Record the approval and the SHA produced by the merge in the release
+issue. Brian may authorize the merge and publication to named channels together. An
+existing authorization covering the exact revision and those channels is sufficient.
+[Merge approval procedure](../CONTRIBUTING.md#brian-must-approve-every-merge).
 
-Good markers:
+Use a fresh, clean release checkout of the **recorded merged SHA** from the canonical
+repository. Run release commands from its root. The stable builder rejects a dirty
+checkout, including untracked files and ignored files in Docker build inputs. It clones
+canonical `master` into a private checkout, requires its tip to equal the local HEAD,
+compares the running builder with that copy and builds from the canonical source.
+If `master` has advanced, stop and reconcile the intended release revision with Brian.
+Send any source fix through review and merge, then repeat the checks on the new SHA.
 
-- **Prefer negatives.** "The new function exists" passes on an image that also still has the
-  old broken path beside it. Assert the old thing is *gone*.
-- **Anchor on something only the real code has.** Counting a word that also appears in a
-  comment four lines up gives a number that is right for the wrong reason.
-- **Count by mode, not by name.** `grep -c "worldMods.py --world"` is a running total that
-  every future release bumps; `grep -cE "--world .+(--resolve|--plan)"` asserts the specific
-  calls the release cares about.
-- **Each marker lives under the release that owns it.** When your change moves an older
-  release's count, do NOT relax that older number. Split it: leave the old block asserting
-  its own thing, and assert the new total in your block. Otherwise the old line stops
-  asserting anything and future drift reads as unexplained. (2.47)
-
-**3. Dry-run the markers against the repo tree first**, before spending a build. Map
-`/opt/stateless/engine` → `container/engine`, `/opt/stateless/nginx` → `container/nginx`.
-
-**This dry run cannot catch a wrong image path.** Cron entries live at `/etc/cron.d/` in the
-image but `container/cron.d/` in the repo, so a check pointing at
-`/opt/stateless/cron.d/` passes the dry run and fails the real verify. When a marker fails,
-**check your probe before you believe the image is broken.** (2.47)
-
-**4. The `sh -c` verify payload must contain exactly ONE apostrophe** — the opening quote.
-One more anywhere inside, *including in a comment*, closes the string early; the rest of the
-verify silently never runs and the leftover greps execute against the host. `bash -n` cannot
-catch it because the result is still valid shell. The script self-checks this and refuses to
-build; do not defeat it.
-
-**Verify client delivery.** Run `python3 dev_tools/check-client-delivery.py` with PHP CLI,
-Python 3 and authenticated GitHub CLI available. It renders the server's Windows/Linux
-menu, follows all five package links, and checks bytes against the published release's
-`SHA256SUMS` and GitHub asset metadata. A release is not complete when assets exist but
-players' links fail. This check does not exercise the macOS installer. Keep historical
-packages in client `builds/` for older server versions that still link there.
-
-**5. Run the tests, and make sure they are oracles.** A test that answers the same whether or
-not the bug is present is worse than none — it is a false all-clear. Mutation-check the new
-ones: reintroduce the bug and confirm the suite goes red. Report honestly when a mutation
-does *not* fail — it usually means the two versions are genuinely equivalent, not that the
-test is good.
-
-**6. Confirm which tests already fail on a clean tree** (`git stash`, run, `git stash pop`)
-before reporting a failure as yours or as new.
-
-**7. CHANGELOG entry must describe what SHIPPED**, not the design you had mid-release. A
-section drafted early and left alone will document internals you replaced. Re-read it against
-the final code. Publishing a changelog that documents removed internals is worse than
-publishing none. (2.47)
-
-**8. Version bumps are the user's call.** Do not decide a release is 2.48 instead of 2.47.
-Ask.
-
-# Building
+Run the stable content and catalog checks before building. Set `PHV_RELEASE_ISSUE=<number>`
+to the number of this release's issue in `brianmiller/phvalheim-server`. Set `version`
+to the approved numeric version in the merged Dockerfile. The issue checker reads the
+current issue body via GitHub CLI.
 
 ```bash
-rm -f /tmp/phvalheim-rc-build.log
-setsid nohup dev_tools/buildRcDetached.sh > /dev/null 2>&1 &          # -> :dev
-TAG=rc setsid nohup dev_tools/buildRcDetached.sh > /dev/null 2>&1 &   # -> :rc, only when asked
+bash dev_tools/check-whatsnew.sh --stable &&
+bash dev_tools/check-release-refs.sh &&
+python3 dev_tools/check-release-catalog.py "${version:?}" "${PHV_RELEASE_ISSUE:?}"
 ```
 
-**Always detached.** A build started as a tracked background task dies with
-"context canceled" when the agent session recycles. (2.39)
+## Build, verify and publish the authorized channels
 
-Poll `/tmp/phvalheim-rc-build.log` for `=== done`. Then read:
+Use `dev_tools/buildRcDetached.sh` from the release checkout. Keep it detached from
+an interactive session because losing a session cancelled a 2.39 build. Select the
+channels explicitly. `:dev` is the development channel. `:rc` is live for operators.
+In 2.56 a work-in-progress build reached operators because RC was the default. Move
+to RC only after Brian has watched the development image run and authorized RC.
+For a dev-only or RC-only run, set `TAG=dev` or `TAG=rc` respectively and set
+`EXTRA_TAGS=''`. For stable publication, use the example that matches Brian's
+authorization. Set `version` and `PHV_RELEASE_ISSUE` as above.
 
-- `IMAGE VERIFY OK` — the ONLY honest signal. The verify reports by echo, not exit status,
-  deliberately, so the log always shows every marker.
-- Every `(want N)` against its actual. Do not skim.
-- The digest.
-
-**The tag is pushed BEFORE the verify runs.** A failed verify does not unpush it. Say so if it
-happens. If the wrong tag was built, restore it at once: `docker tag <image>:<good> <image>:rc
-&& docker push <image>:rc` puts the previous digest back (verify with `docker buildx imagetools
-inspect`).
-
-# Tagging and publishing
-
-**Never `docker tag` a tested `:rc` into a version or into `:latest`.** Rebuild instead.
-Retagging ships whatever `:rc` happened to contain, which is not necessarily the commit you
-mean — finishing the docs changes files inside the image. (2.45)
+When Brian authorizes only the numeric stable tag and `latest`, use the stable-only
+form. This leaves `:rc` at its current digest.
 
 ```bash
-TAG=rc                          setsid nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &   # pre-release: rc only
-TAG=rc EXTRA_TAGS="2.47 latest"   setsid nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &   # full release
+PHV_BUILD_REPO="$PWD" PHV_RELEASE_ISSUE="${PHV_RELEASE_ISSUE:?}" \
+  TAG=latest EXTRA_TAGS="${version:?}" \
+  setsid --wait nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &
+build_pid=$!
 ```
 
-Same source, same build, all tags on one digest. The script pushes extra tags only after
-grepping `IMAGE VERIFY OK` out of its own log. Confirm the digests match afterwards.
-
-⚠️ **`dev_tools/promoteRCtoLatest.sh` does a bare retag and must not be used for a release.**
-It survives only for hand-driven local work.
-
-Then:
+When Brian also authorizes moving `:rc`, use the explicit RC form. Append
+`dev` to `EXTRA_TAGS` only if Brian authorizes that channel too.
 
 ```bash
-git tag -a vX.YZ -m "..." && git push origin vX.YZ
-gh release create vX.YZ [--prerelease] --title "vX.YZ — <what changed>" --notes-file <file>
+PHV_BUILD_REPO="$PWD" PHV_RELEASE_ISSUE="${PHV_RELEASE_ISSUE:?}" \
+  TAG=rc EXTRA_TAGS="${version:?} latest" \
+  setsid --wait nohup dev_tools/buildRcDetached.sh >/dev/null 2>&1 &
+build_pid=$!
 ```
 
-**Pre-release unless the user has watched the risky path run.** A pre-release does not move
-`:latest`, so operators who pull `latest` are unaffected. Lead the notes with what is
-untested and whether the feature is off by default.
+Follow the run's log (default `/tmp/phvalheim-rc-build.log`). To isolate the run
+paths, export `TMPDIR` pointing to a dedicated writable directory before launch
+and read `$TMPDIR/phvalheim-rc-build.log`. From the launching shell, run
+`wait "$build_pid"` to collect the builder’s exit status.
 
-Write notes to a file, not inline. Title style: `vX.YZ — <plain-language summary>`.
+1. Build one candidate from the selected checkout. Run the APT mitigation check,
+   Docker Scout assessment and full in-image markers against the exact candidate
+   before moving **any operator tag**, including RC. Check the expected version,
+   marker results and `IMAGE VERIFY OK` for this run. A build exit or a successful
+   check on an earlier RC gives no evidence for these bytes.
+2. After verification succeeds, the builder pushes the unique candidate tag. It hashes
+   the registry manifest and reads it back at that digest. The retrieved bytes must
+   hash to the same digest, and the manifest's `config.digest` must equal the local
+   image ID that passed verification. Record both values.
+3. In both stable modes, immediately before the first live tag write, the builder
+   rereads the release issue with `check-release-catalog.py` using
+   `--digest "$digest"`, where `digest` is the verified candidate manifest digest.
+   Pending receipts remain valid. Every existing pin must match that exact digest.
+   On a mismatch, stop and correct the receipt before retrying publication.
+4. The builder publishes each authorized tag from the immutable candidate manifest
+   and immediately reads the tag back from the registry. The registry cannot update multiple
+   live tags atomically. If a write or read-back fails, inspect every requested tag and report
+   which ones moved to Brian before recovery. The historical bare-retag helper
+   `dev_tools/promoteRCtoLatest.sh` is disabled.
+5. Record success only when the builder returns `exit=0`, the log shows
+   completed verifier output ending in `IMAGE VERIFY OK`, and the registry confirms
+   the candidate digest for every requested tag. For independent
+   inspection of the numeric tag, run
+   `docker buildx imagetools inspect "theoriginalbrian/phvalheim-server:${version:?}"`.
 
-# Production release catalog checklist
+## Git tag, release notes and catalog follow-up
 
-**Mandatory for every stable version change and every same-version stable recut whose
-digest changes.** All maintained catalogs and deployment packages must be reconciled;
-publishing an image alone does not complete the catalog work. Keep `dev`, `rc` and
-suffixed prereleases out of stable catalogs; plain numeric tags designate stable builds.
-General Docker users can continue using `:latest`.
+After successful registry read-back, create the authorized annotated Git tag at the
+**same merged source SHA** used to build. For a new release tag, set `merged_sha` to
+the recorded full SHA and confirm that `origin` points to the canonical repository.
 
-This is the canonical inventory and procedure for
-[issue #155](https://github.com/brianmiller/phvalheim-server/issues/155).
-Extend this inventory whenever a catalog or deployment package is added.
+```bash
+git tag -a "v${version:?}" "${merged_sha:?}" -m "PhValheim Server v${version}" &&
+test "$(git rev-parse "v${version}^{commit}")" = "$merged_sha" &&
+git push origin "refs/tags/v${version}"
+```
 
-| Catalog/package | Sources and operator documentation to review |
-| --- | --- |
-| Portainer | [Server Compose](../portainer/docker-compose.yml), [server v3 template feed](../portainer/templates.json), upstream [`portainer/templates` v3 `templates.json`](https://github.com/portainer/templates/blob/v3/templates.json), [Portainer guide](../website/docs/start/portainer.md) |
-| TrueNAS | [`truenas/apps`](https://github.com/truenas/apps), [update and recovery details](truenas/updates.md) |
-| Unraid Community Apps | [`brianmiller/docker-templates/phvalheim-server/phvalheim-server.xml`](https://github.com/brianmiller/docker-templates/blob/master/phvalheim-server/phvalheim-server.xml), [Unraid guide](../website/docs/start/other-platforms.md#unraid) |
-| Helm / Kubernetes | [`Chart.yaml`](../helm/phvalheim/Chart.yaml), [`values.yaml`](../helm/phvalheim/values.yaml), [Kubernetes guide](../website/docs/start/other-platforms.md#kubernetes--k3s) |
+For a same-version recut with an existing Git tag, record its target and the recut's
+merged SHA and digest in the issue. Resolve any tag conflict with Brian. For an
+authorized GitHub release, use `gh release create` with `--verify-tag` and
+`--notes-file` so the release uses the existing tag and reviewed notes. Use the title
+`vX.YZ — <plain-language summary>`. For prereleases, pass `--prerelease` and lead
+with any risky paths still untested. Record deployment only with evidence from the target
+environment.
 
-1. [ ] **Before building, account for every inventory row in the release GitHub issue.**
-   Assign an owner and record the target numeric stable version, planned source changes
-   and validation, existing PRs, and any proposed no-source-change decision with reasons.
-   Stage required owned updates before stable promotion; leave the final digest pending.
-   Do not guess a final digest from an earlier dev/RC build. Keep work tracking in GitHub
-   Issues and linked PRs, without a separate Markdown backlog.
-   Each catalog's receipt must ultimately include the verified target version/digest,
-   source revision, linked PR (or update to an existing PR), validation evidence and owner,
-   status, and a justified reason if no source edit is needed. Distinguish **prepared**,
-   **submitted**, **accepted**, **available**, and **deployed**; cite evidence for each.
+After publication, replace each pending manifest in the release issue with the
+registry digest. Put owned pins and documentation that depend on the final digest
+in a linked docs/catalog PR against the published identity. Obtain Brian's approval
+for that PR's revision before merging. Its later commit is distinct from the image's
+source SHA.
 
-2. [ ] **Portainer: reconcile the stack, feed and upstream entry.** Update the server
-   Compose's exact numeric stable tag **and digest**, including digest-only recuts.
-   Reconcile the server feed's release note/version text and the installation guide's pin
-   and upgrade instructions; feed `"version": "3"` is the schema, not the app version.
-   Review the matching entry in upstream's v3 `templates.json`. It references this server
-   repository's stackfile, so the digest lives in the server Compose. Edit upstream only
-   when its entry/metadata needs changing; otherwise record why it remains accurate.
-   Check [PR #292](https://github.com/portainer/templates/pull/292) and other open updates
-   first: update the existing submission while open rather than creating a duplicate.
+Validate the final references at their point of use. Check the served Compose/feed,
+XML or rendered chart as applicable. For changed pins or wrappers, test isolated
+installation and upgrade with the selected image, checking data and backup mounts,
+worlds, database, ports and admin privacy. Record source revisions, commands, results,
+and unverified platform checks in the corresponding receipt.
 
-3. [ ] **TrueNAS: verify the actual Renovate PR, not just bot configuration.** Follow
-   [the TrueNAS checklist](truenas/updates.md) and upstream's current contribution guidance
-   for standard Renovate updates, validation, the existing two-day discovery window and
-   urgent manual fallback. Do not duplicate a bot PR. Check initial
-   [PR #6264](https://github.com/truenas/apps/pull/6264); while open, update that branch;
-   after merge, branch from current upstream `master`. Keep numeric `app_version`
-   aligned with the stable release, increment catalog `version` for image/wrapper changes,
-   and verify the digest pin, including a same-version rebuild. Record review/publication
-   separately from submission; retain versioned images and compatible full-data backups.
+Report image publication and read-back, owned pin/docs PR and merge status, and
+upstream submission, acceptance and availability separately. Link each pending
+upstream item with an owner and next action. Upstream review can continue after
+authorized publication. A published image or accepted catalog submission alone
+does not establish an operator deployment.
 
-4. [ ] **Unraid: inspect the actual XML and selected image.** Its `Repository` currently
-   names `theoriginalbrian/phvalheim-server` (implicit `latest`), without a numeric pin.
-   Review metadata, ports, settings, storage and links against the release. Validate the
-   actual selected stable image/digest and pull/upgrade behavior. A rolling channel alone
-   does not prove catalog completeness. If the existing template remains accurate,
-   record a justified no-source-change receipt with that evidence; do not manufacture a
-   version edit. Prepare a linked template PR when source changes are needed.
-
-5. [ ] **Helm: review application metadata, image reference and defaults.** Currently
-   `appVersion` and `image.tag` are `latest`, with `pullPolicy: IfNotPresent`.
-   Decide and record the intended release policy; reconcile `Chart.yaml`, `values.yaml`
-   and the guide. Increment the chart package `version` whenever chart contents change.
-   If retaining a rolling policy, document the decision and verify actual pulling and
-   rollout behavior: `latest` does not automatically upgrade existing pods, and
-   `IfNotPresent` may reuse a cached image. Record the image digest actually exercised.
-
-6. [ ] **Validate each affected catalog/package at the appropriate scope.** Check feed
-   schemas, Compose configuration, upstream catalog requirements, XML metadata and Helm
-   lint/render output as applicable. For changed wrappers or image pins, test isolated
-   installation and upgrade with the exact selected image, preserving worlds, settings,
-   database and backups. Review default ports, UDP allocator bounds and published ranges,
-   admin privacy, both `/opt/stateful` and `/opt/stateful/backups` mounts, and startup
-   migrations where relevant. Record commands, source revisions, image digest and results;
-   label unavailable platform/install/upgrade/persistence checks **unverified**.
-
-7. [ ] **After authorized stable publication, reconcile the final references.** Inspect
-   the published numeric tag and authorized `latest` tag, confirm the verified digest,
-   then fill pending pins/receipts and repeat checks affected by the final reference.
-   Compare release version/digest across source, docs and every catalog; check what each
-   catalog actually serves. Complete the existing [public version review](#before-you-build),
-   client-delivery check and [documentation/status review](../CONTRIBUTING.md#always-review-dynamic-pages-and-status-content),
-   including download fallbacks. Link the reviewed source revisions and submissions.
-
-8. [ ] **Report catalog completion honestly.** Do not call the release catalog-complete
-   while required owned updates are unprepared or external acceptance/publication is
-   pending. Report, for example, "image published; catalog submitted, acceptance pending."
-   Carry pending upstream work in a linked GitHub issue with an owner and next action.
-   Upstream review does not prevent otherwise authorized image publication. Brian must
-   approve each reviewed revision before its respective merge; external maintainers
-   control upstream acceptance. This procedure grants no build, publication, merge or
-   production deployment authorization, and deployment requires separate evidence.
-
-# Rules that are not about releasing but will bite you here
+## Lessons from release validation
 
 **After `docker cp` into a container, `chown phvalheim:phvalheim`** — not root. The tools run
 as the `phvalheim` user and root-owned files with no world-read bit give "Permission denied"
@@ -271,24 +228,7 @@ value wearing the costume of a fact is worse than NULL.
 **Never write a literal NUL byte into source.** grep then treats the whole file as binary and
 silently reports nothing, so searches for code you just wrote come back empty.
 
-**Clean up after yourself on shared machines.** Remove synthetic test rows, test worlds and
-downloaded artifacts from `phvalheim-dev` and production. Work left running has been reported
-back as a product bug.
-
-# Reporting
-
-State the digest, the tag(s), and which of them moved. Distinguish "verified inside the
-image" from "the tests pass" — they are different claims.
-
-**Do not report a mid-flight status as a resolution.** If a build is still running, say it is
-running.
-
-**Say plainly what is still untested.** Check `docs/NEXT-STEPS-*.md` for the release you are
-shipping — it records which paths have actually been exercised and which have only been
-reasoned about. Anything still untested belongs in the release notes, not just in a message
-to the maintainer, and is usually the reason to ship `--prerelease`.
-
-# Secrets and safety
+## Secrets and safety
 
 **This repository is public.** Everything below is enforced by `.gitignore`, but `.gitignore`
 only helps for paths it already knows about.

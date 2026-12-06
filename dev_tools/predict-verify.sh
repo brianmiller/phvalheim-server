@@ -1,12 +1,10 @@
 #!/bin/bash
 # Predict the in-image verify gate against the WORKING TREE, before spending a build.
 #
-# Why this exists. buildRcDetached.sh pushes :rc BEFORE it runs the verify, so a marker that
-# fails does not stop a bad image reaching the live channel that real operators run -- it only
-# tells you afterwards. And the markers are greps pinned to exact source spellings, so an
-# ordinary refactor can break one without anything regressing: the bulk-forget change moved
-# `'local_dll' => $localFor(...)` to `'local_dll' => $dll` and failed a 2.55 marker that was
-# still perfectly true in substance. That cost a full build and a bad push.
+# buildRcDetached.sh used to push :rc before verifying the image. It now verifies the image
+# before publishing :rc. Checking markers here still catches stale grep patterns before a
+# full build. For example, the bulk-forget refactor changed `'local_dll' => $localFor(...)`
+# to `'local_dll' => $dll`, so a 2.55 marker failed even though the behavior it checked held.
 #
 # This extracts every marker assignment and the && chain out of buildRcDetached.sh, remaps the
 # in-image paths onto the repo, and reports which markers would fail -- in seconds.
@@ -214,5 +212,5 @@ s=$(grep -c '^SKIP' "$WORK/out.txt" 2>/dev/null); [ "${s:-0}" -gt 12 ] && echo "
 echo
 echo "PREDICTED: $PASS pass, $FAILN fail, $SKIP skip"
 [ "$FAILN" -eq 0 ] && echo "No marker would fail the gate on the evaluable set." \
-                   || echo "FIX THESE BEFORE BUILDING -- :rc is pushed before the verify runs."
+                   || echo "Fix the failing markers before starting the build."
 exit $([ "$FAILN" -eq 0 ] && echo 0 || echo 1)

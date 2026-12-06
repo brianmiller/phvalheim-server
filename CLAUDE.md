@@ -97,7 +97,7 @@ docker create --name phvalheim \
 ./run-oracles.sh --standalone   # The tests CI runs on every PR (--list shows the partition)
 ./devUp.sh               # Recreate the local dev container (optional Steam-auth bypass)
 ./buildRcDetached.sh     # The ONLY release build path — maintainer only, see Releasing below
-./promoteRCtoLatest.sh   # Bare retag of :rc — NOT for releases, see Releasing below
+# promoteRCtoLatest.sh is disabled. See docs/RELEASING.md for stable publication.
 ./saveGit.sh             # Git operations
 ```
 
@@ -123,9 +123,8 @@ The four that cost the most, in short:
 - Every release must add **verify markers for itself** to `dev_tools/buildRcDetached.sh`.
   Without them that script still prints `IMAGE VERIFY OK` — it is only checking older
   releases' markers, which all still pass. 2.47 shipped three RCs with zero 2.47 markers.
-- **Never `docker tag` a tested `:rc` into a version or into `:latest`** — rebuild via
-  `EXTRA_TAGS=`, which promotes only after the in-image verify passes. A retag ships whatever
-  `:rc` happened to contain.
+- For stable publication from the approved, merged commit, follow the
+  [maintainer release procedure](docs/RELEASING.md).
 
 ## Database Schema Updates
 

@@ -13,10 +13,18 @@ The build used source `5c11b1df`, with image inputs identical to `3c05f589`.
 The detached builder completed with **IMAGE VERIFY OK**; Docker Scout reported
 **0 critical / 0 high** findings in its assessment.
 
-Image publication is separate from source and documentation website publication.
-[PR #162](https://github.com/brianmiller/phvalheim-server/pull/162) remains open and
-unmerged, pending Brian Miller's explicit approval. No operator container was
-deployed as part of this release validation.
+The [GitHub release](https://github.com/brianmiller/phvalheim-server/releases/tag/v2.63)
+was published at **20:16:10 UTC** on December 6. The tag `v2.63` points to
+`9e09d310aebc860b6eb8403275dff59c59e78923`. Brian Miller explicitly approved
+that revision of [PR #162](https://github.com/brianmiller/phvalheim-server/pull/162).
+The PR merged into `master` at **20:25:34 UTC** as `0187a877`. The merge
+did not rebuild or retag the image or deploy an operator container.
+
+[Documentation run 47697565134](https://github.com/brianmiller/phvalheim-server/actions/runs/47697565134)
+built and link-checked the merged docs and deployed them to GitHub Pages at
+**20:26:15 UTC**. [Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163)
+records verification of the served 2.63 landing page, updating guide, Portainer
+guide, Helm guidance and Vibes setup page.
 
 ## Changes
 
@@ -101,18 +109,15 @@ The following checks were rerun against the published stable image identified ab
 
 ### Catalog and deployment status
 
-[Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) tracks the
-remaining catalog work, owned by Brian Miller (@brianmiller). Image publication
-does not complete catalog acceptance or establish deployment:
+Brian Miller tracks external catalog follow-up in
+[issue #163](https://github.com/brianmiller/phvalheim-server/issues/163).
 
-- Portainer sources have a prepared 2.63 pin; existing upstream
-  [PR #292](https://github.com/portainer/templates/pull/292) still awaits acceptance.
-- TrueNAS currently selects **2.62**, catalog **1.0.3**. Initial
-  [PR #6264](https://github.com/truenas/apps/pull/6264) is merged, but no 2.63 catalog PR exists yet. The normal two-day Renovate discovery
-  window ends **2026-12-08 20:08:37 UTC**; Brian owns follow-up in issue #163. See
-  the [TrueNAS update guidance](https://github.com/brianmiller/phvalheim-server/blob/master/docs/truenas/updates.md).
-- Unraid XML needs no change because its image reference implicitly uses `latest`.
-- Helm lint and rendering passed; the guide change awaits merge.
+| Catalog | Published or verified for 2.63 | Upstream status |
+| --- | --- | --- |
+| Portainer | PR #162 merged the 2.63 pin and guide. The served `master` Compose file and template feed matched the merged files by SHA-256. | [Portainer PR #292](https://github.com/portainer/templates/pull/292) remains open. Official catalog availability awaits upstream acceptance. |
+| TrueNAS | Catalog 1.0.3 still selects app 2.62. The initial [PR #6264](https://github.com/truenas/apps/pull/6264) merged. | The December 6 check found no 2.63 update PR. If Renovate has not discovered 2.63 by **2026-12-08 20:08:37 UTC**, Brian will open a discovery issue and link it in #163. See the [TrueNAS update guidance](https://github.com/brianmiller/phvalheim-server/blob/master/docs/truenas/updates.md). |
+| Unraid | The existing XML uses the implicit `latest` tag, which resolved to the verified image. | No template update required. |
+| Helm / Kubernetes | Helm lint and rendering passed. The merged upgrade guide is live and explains that moving `latest` alone does not roll pods. | Chart 0.1.0 retains `appVersion: latest`. |
 
 No native Unraid, TrueNAS or Kubernetes deployment was tested. The passing
 Portainer and disposable Docker checks do not establish those platform results.
@@ -124,11 +129,11 @@ Portainer and disposable Docker checks do not establish those platform results.
   passing security suite.
 - Container CI also failed installing browser dependencies with **Playwright 1.56.1
   on Ubuntu 26.04**. [Recorded CI failure](https://github.com/brianmiller/phvalheim-server/actions/runs/47581101463/job/145865490343).
-  The overall CI run is not green.
+  That CI run failed. The [post-merge Oracle CI run](https://github.com/brianmiller/phvalheim-server/actions/runs/47697565186)
+  passed standalone and cross-repository jobs after a rerun.
 - There was no automated live gameplay, plugin-load, AI-turn or soak validation,
   and no NFS-specific retest. The passing installer fixture used local persistent
   Docker log storage after an earlier NFS log-close failure; successful installation
   does not establish NFS log-storage compatibility.
-- Production catalog reconciliation remains open under
-  [issue #163](https://github.com/brianmiller/phvalheim-server/issues/163); published
-  images do not imply catalog completion, source/docs merge or operator deployment.
+- [Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) remains open
+  for upstream Portainer acceptance and TrueNAS discovery of 2.63.

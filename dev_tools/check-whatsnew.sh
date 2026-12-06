@@ -6,7 +6,12 @@
 # indication anything changed, which is the exact failure the modal exists to prevent.
 # A missing entry is invisible at runtime, so it has to be caught here.
 #
-# Run: ./dev_tools/check-whatsnew.sh
+# Run: ./dev_tools/check-whatsnew.sh [--stable]
+
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --stable ) ]]; then
+	echo "Usage: $0 [--stable]" >&2
+	exit 2
+fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NOTES="$REPO/container/nginx/www/includes/whatsnew.php"
@@ -29,40 +34,48 @@ if ! php -l "$NOTES" > /dev/null 2>&1; then
 	exit 1
 fi
 
-# Ask PHP, not grep: the entry must survive as a real non-empty array under the key.
-count=$(php -r "
-	require '$NOTES';
-	\$n = whatsNewNotes();
-	\$v = '$version';
-	if (!isset(\$n[\$v])) { echo -1; exit; }
-	\$items = array_filter(array_map('trim', (array)\$n[\$v]), function(\$s){ return \$s !== ''; });
-	echo count(\$items);
-" 2>/dev/null)
+# Check the entry and the first-upgrade modal against the same version.
+php /dev/stdin "$NOTES" "$version" "$@" <<'PHP'
+<?php
+require $argv[1];
+$version = $argv[2];
+$notes = whatsNewNotes();
+if (!isset($notes[$version])) {
+	fwrite(STDERR, "FAIL  no What's New entry for v$version\n");
+	fwrite(STDERR, "      Add one to $argv[1] before releasing:\n");
+	fwrite(STDERR, "          '$version' => ['What changed, in one sentence an operator can act on.'],\n");
+	exit(1);
+}
 
-if [ "$count" = "-1" ]; then
-	echo "FAIL  no What's New entry for v$version"
-	echo "      Add one to $NOTES before releasing:"
-	echo "          '$version' => ['What changed, in one sentence an operator can act on.'],"
-	exit 1
-fi
+$items = array_filter(array_map("trim", (array)$notes[$version]), function ($item) {
+	return $item !== "";
+});
+$count = count($items);
+if ($count === 0) {
+	fwrite(STDERR, "FAIL  the What's New entry for v$version is empty\n");
+	exit(1);
+}
 
-if [ "$count" = "0" ] || [ -z "$count" ]; then
-	echo "FAIL  the What's New entry for v$version is empty"
-	exit 1
-fi
+$shown = whatsNewSince("", $version);
+if (!isset($shown[$version])) {
+	fwrite(STDERR, "FAIL  whatsNewSince() does not surface v$version to a first-time upgrader\n");
+	exit(1);
+}
 
-# The modal is keyed on the running version, so a typo'd key shows nothing at runtime
-# while still "existing" in the file. Confirm the resolver actually surfaces it.
-shown=$(php -r "
-	require '$NOTES';
-	\$out = whatsNewSince('', '$version');
-	echo isset(\$out['$version']) ? 'yes' : 'no';
-" 2>/dev/null)
+if (($argv[3] ?? '') === '--stable') {
+	$unstable = '~: (?:dev|rc) \b
+		| \b (?:dev(?:elopment)?|unstable) [\s-]+ (?:build|image|release|version) s? \b
+		| \b (?:build|image|release|version) \s+ is \s+ unstable \b
+		| \b not \s+ (?:a \s+)? stable \b
+		| \b (?:pre[\s-]?release|release[\s-]+candidate) s? \b ~ixu';
+	foreach ($shown[$version] as $item) {
+		$text = html_entity_decode(strip_tags($item), ENT_QUOTES | ENT_HTML5, "UTF-8");
+		if (preg_match($unstable, $text, $match)) {
+			fwrite(STDERR, "FAIL  v$version stable release notes contain \"$match[0]\"\n");
+			exit(1);
+		}
+	}
+}
 
-if [ "$shown" != "yes" ]; then
-	echo "FAIL  whatsNewSince() does not surface v$version to a first-time upgrader"
-	exit 1
-fi
-
-echo "PASS  v$version has $count What's New item(s), and they render on upgrade"
-exit 0
+echo "PASS  v$version has $count What's New item(s), and they render on upgrade\n";
+PHP

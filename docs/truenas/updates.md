@@ -9,8 +9,8 @@ The initial [TrueNAS PR #6264](https://github.com/truenas/apps/pull/6264) merged
 2026-11-10. General Docker installations can continue using `:latest`.
 
 The final stable 2.63 image was published and verified at
-**2026-12-06 20:08:37 UTC**. Tags `rc`, `2.63` and `latest` resolve to the same
-manifest; the stable reference for catalog discovery is:
+**2026-12-06 20:08:37 UTC**. At that time, tags `rc`, `2.63` and `latest`
+resolved to the same manifest. The stable reference for catalog discovery is:
 
 `theoriginalbrian/phvalheim-server:2.63@sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9`
 
@@ -18,18 +18,23 @@ The detached builder completed with **IMAGE VERIFY OK**, and Docker Scout assess
 **0 critical / 0 high** findings. See the [2.63 release notes](../release-notes-2.63.md)
 for the image identity, validation evidence and limitations.
 
-The catalog still selects 2.62; no 2.63 catalog PR exists yet. The normal two-day
-Renovate discovery window ends **2026-12-08 20:08:37 UTC**.
-[Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) tracks
-catalog follow-up, owned by Brian Miller (@brianmiller), including the resulting
-Renovate PR or discovery escalation. TrueNAS maintainers control catalog acceptance
-and publication, separately from the server image release and any operator
-deployment. Catalog reconciliation is not complete.
+Brian Miller approved revision `9e09d310aebc860b6eb8403275dff59c59e78923`
+(the `v2.63` tag) of [PR #162](https://github.com/brianmiller/phvalheim-server/pull/162).
+It merged into `master` on **2026-12-06 at 20:25:34 UTC** as
+`0187a87737a9fa03461eef69979c982651eb9180`. The published image was built
+earlier from `5c11b1df`.
 
-Source/docs [PR #162](https://github.com/brianmiller/phvalheim-server/pull/162)
-remains open and unmerged, pending Brian's explicit approval. The published image
-does not establish that the source or documentation website has been merged or
-published.
+[Documentation workflow 47697565134](https://github.com/brianmiller/phvalheim-server/actions/runs/47697565134)
+built and link-checked that merge commit and deployed the docs to GitHub Pages
+on **2026-12-06 at 20:26:15 UTC**. [Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163)
+records checks of the served 2.63 landing, updating, Portainer, Helm and Vibes setup pages.
+
+At approximately **20:27 UTC on 2026-12-06**, the TrueNAS catalog still selected
+app `2.62` at catalog revision `1.0.3`, and the upstream search found no 2.63
+update PR. Brian Miller (@brianmiller) tracks the Renovate PR in
+[issue #163](https://github.com/brianmiller/phvalheim-server/issues/163). If it
+has not appeared by **2026-12-08 20:08:37 UTC**, he will open a discovery issue
+and link it there. TrueNAS maintainers control catalog acceptance and publication.
 
 ## Stable release checklist
 
