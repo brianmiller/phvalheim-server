@@ -11,13 +11,24 @@ docker compose pull
 docker compose up -d
 ```
 
-Use `theoriginalbrian/phvalheim-server:latest` to follow official releases, or a version such as `:2.62` to choose a specific release. Read the [release notes](https://github.com/brianmiller/phvalheim-server/releases) before upgrading.
+Use `theoriginalbrian/phvalheim-server:latest` to follow official releases, or a version such as `:2.63` to choose a specific release. Read the [release notes](https://github.com/brianmiller/phvalheim-server/releases) before upgrading.
 
 The startup process applies database migrations. Large upgrades can take longer; let them finish before treating a temporarily unavailable UI as a failed upgrade.
 
 ## Update worlds and clients too
 
 A new container does not mean every world's installed files have been rebuilt. Update your worlds from the dashboard when the release calls for it, then ask players to sync through the PhValheim client.
+
+**For 2.63:** pull and recreate the container, preserving both `/opt/stateful` data
+and `/opt/stateful/backups` (including any separate backups mount). Then retry normal
+Vibes installation, or use **Vibes Settings → Re-harvest** for an installed workshop.
+Only `System.Memory.dll` and `System.Runtime.CompilerServices.Unsafe.dll` become
+optional; required game and Unity references remain checked. Select a valid installed
+source world if the previous one was removed. Updating a world alone does not apply
+this server-side fix. Build Pak 1.0.0, client and Companion are unchanged; no update
+to those components is required for this fix. See the
+[2.63 release notes](https://github.com/brianmiller/phvalheim-server/releases/tag/v2.63)
+for validation and limitations. If upgrading from before 2.62, also follow its guidance below.
 
 **For 2.62:** pull and recreate the container, then update each modded world to
 receive the click-only Companion. Players must quit Valheim and launch from the website

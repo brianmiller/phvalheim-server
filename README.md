@@ -18,7 +18,7 @@
   <a href="https://discord.gg/8RMMrJVQgy">Join Discord</a>
 </p>
 
-> **Latest: 2.62 — Remote Access, player themes and redesigned settings.** Built-in public website access through Tailscale Funnel or Cloudflare, independent login and player themes, personal mod settings and a dedicated Server Settings page. Update modded worlds after upgrading; overlay controls and personal settings need Client 2.0.18. [Release notes](https://github.com/brianmiller/phvalheim-server/releases/tag/v2.62)
+> **Latest: 2.63 — Hugin's Vibes installation on current Valheim.** Fixes missing optional-reference errors while keeping required game and Unity checks. Recreate the container with both data and backups preserved, then retry installation or use **Vibes Settings → Re-harvest**. Build Pak 1.0.0, client and Companion are unchanged. [Release notes](https://github.com/brianmiller/phvalheim-server/releases/tag/v2.63)
 
 ## Where would you like to start?
 
