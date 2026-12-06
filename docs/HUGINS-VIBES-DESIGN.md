@@ -249,7 +249,7 @@ tools/vibes/
    `git --version`, `ilspycmd --version`, publicizer present), rename to `buildpak/<ver>`, swap
    `current`. Step: "Unpacking", "Checking the toolchain".
 5. Harvest (§6.2), or reuse an existing harvest when both its manifest and raw
-   `assembly_valheim.dll` exist. **2.63 development change:** a configured `libs.source_world`
+   `assembly_valheim.dll` exist. **2.63 change:** a configured `libs.source_world`
    must be valid and have game files; installation rejects an invalid selection before Build
    Pak lookup, even if a previous harvest exists. Only with no selection and no world with
    game files may installation skip harvest and report "no game files yet".
@@ -267,7 +267,7 @@ present and self-tested → no re-download).
 
 ### 6.2 Harvest (job `harvest`)
 
-**2.63 development change (issue #161):** use the explicitly requested source world, or
+**2.63 change (issue #161):** use the explicitly requested source world, or
 `libs.source_world` when no explicit override is supplied. A nonempty selection must have a
 valid world name and `game/valheim_server_Data/Managed/assembly_valheim.dll`; otherwise fail
 without falling back to another world. Only when no source is selected, choose the world

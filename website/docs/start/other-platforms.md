@@ -72,3 +72,34 @@ helm install phvalheim ./helm/phvalheim/ \
   ```
 
 See [Helm values](https://github.com/brianmiller/phvalheim-server/blob/master/helm/phvalheim/values.yaml) for the full set of configurable values.
+
+### Upgrading to 2.63
+
+Chart `0.1.0` retains `appVersion: latest`, `image.tag: latest` and
+`image.pullPolicy: IfNotPresent` for compatibility. Moving `latest` does not roll
+running pods, and `IfNotPresent` can reuse a node's cached image when a pod starts.
+
+After the stable `2.63` image has been published and verified, schedule downtime
+with players and take a consistent full-data backup. Retain the existing data PVC
+for `/opt/stateful` and any separate backups PVC for `/opt/stateful/backups`, along
+with compatible backups for recovery. Do not uninstall the release or replace its
+claims as part of the upgrade.
+
+From the server checkout, use the existing release name (shown here as `phvalheim`)
+and its existing namespace. Add `--namespace <existing-namespace>` if that namespace
+is not your current Helm namespace:
+
+```bash
+helm upgrade phvalheim ./helm/phvalheim/ --reuse-values --set image.tag=2.63 --set image.pullPolicy=Always
+```
+
+`--reuse-values` retains the release's operator settings, including
+`persistence.data.existingClaim`, `persistence.backups.enabled` and
+`persistence.backups.existingClaim`. Changing the image tag updates the pod template;
+`Always` makes newly started pods resolve the image through the registry. Check the
+rollout, running image digest, admin release, worlds, settings and backups afterward.
+
+[Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) tracks the
+2.63 publication and catalog follow-up, owned by Brian Miller (@brianmiller).
+Native Kubernetes image pulling, rollout and upgrade/persistence validation have
+not been run for this documentation change.
