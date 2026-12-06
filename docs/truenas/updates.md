@@ -1,6 +1,35 @@
-# PhValheim TrueNAS update plan
+# PhValheim TrueNAS updates
 
-The TrueNAS catalog uses stable version tags pinned to image digests, currently `theoriginalbrian/phvalheim-server:2.62@sha256:925c68966570452658a22eeda3d1aa74a7eddabd27a6ee7d5ac5e73d15842009` (catalog 1.0.6, pushed to the open PR 6264 branch on 2026-11-06). Brian selected version tags for the catalog on 26 October 2026. General Docker installations can continue using `:latest`.
+The TrueNAS catalog uses stable version tags pinned to image digests. Verified on
+2026-12-06, upstream [`app.yaml`](https://github.com/truenas/apps/blob/master/ix-dev/community/phvalheim-server/app.yaml)
+selects app `2.62`, catalog `1.0.3`, and
+[`ix_values.yaml`](https://github.com/truenas/apps/blob/master/ix-dev/community/phvalheim-server/ix_values.yaml)
+pins `theoriginalbrian/phvalheim-server:2.62@sha256:925c68966570452658a22eeda3d1aa74a7eddabd27a6ee7d5ac5e73d15842009`.
+The initial [TrueNAS PR #6264](https://github.com/truenas/apps/pull/6264) merged on
+2026-11-10. General Docker installations can continue using `:latest`.
+
+The final stable 2.63 image was published and verified at
+**2026-12-06 20:08:37 UTC**. Tags `rc`, `2.63` and `latest` resolve to the same
+manifest; the stable reference for catalog discovery is:
+
+`theoriginalbrian/phvalheim-server:2.63@sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9`
+
+The detached builder completed with **IMAGE VERIFY OK**, and Docker Scout assessed
+**0 critical / 0 high** findings. See the [2.63 release notes](../release-notes-2.63.md)
+for the image identity, validation evidence and limitations.
+
+The catalog still selects 2.62; no 2.63 catalog PR exists yet. The normal two-day
+Renovate discovery window ends **2026-12-08 20:08:37 UTC**.
+[Issue #163](https://github.com/brianmiller/phvalheim-server/issues/163) tracks
+catalog follow-up, owned by Brian Miller (@brianmiller), including the resulting
+Renovate PR or discovery escalation. TrueNAS maintainers control catalog acceptance
+and publication, separately from the server image release and any operator
+deployment. Catalog reconciliation is not complete.
+
+Source/docs [PR #162](https://github.com/brianmiller/phvalheim-server/pull/162)
+remains open and unmerged, pending Brian's explicit approval. The published image
+does not establish that the source or documentation website has been merged or
+published.
 
 ## Stable release checklist
 
@@ -10,7 +39,12 @@ The TrueNAS catalog uses stable version tags pinned to image digests, currently 
 4. After TrueNAS maintainers review, merge and publish the catalog change, installed apps receive the normal **Update** action. A bot-created PR is not an automatic production deployment.
 5. If Renovate has not picked up a new upstream tag after the contribution guide's two-day window, open an issue so maintainers can investigate discovery. For an urgent fix, coordinate a manual catalog PR using the same version-plus-digest pin, catalog revision bump and validation. Avoid duplicating an existing bot PR.
 
-The initial app is under [TrueNAS PR 6264](https://github.com/truenas/apps/pull/6264). While it is open, update that branch; after it merges, start maintenance branches from current upstream `master`. Keep `app_version` equal to the upstream numeric release and increment the catalog `version` for image or wrapper changes. These are separate version numbers.
+With the initial app merged, start maintenance branches from current upstream
+`master`. Keep `app_version` equal to the upstream numeric release and increment
+the catalog `version` for image or wrapper changes. These are separate version
+numbers. For 2.63, Brian follows up on discovery and links the actual update PR in
+issue #163; use the two-day discovery issue or coordinated urgent manual fallback
+above without duplicating a bot PR.
 
 ## Operator updates
 
@@ -27,3 +61,13 @@ Retain versioned images, their pinned manifests and compatible full-data backups
 The `2.60` tag and its digest were independently verified against Docker Hub. The catalog supplies its UDP start/end values directly through the supported container environment variables; operators do not enter a second Base Port in PhValheim. Existing world ports remain unchanged and conflicting ranges are reported. The standard Docker versioning implementation was checked with stable, rolling and suffixed release-candidate examples, and the catalog's regular update/pinning tasks remain enabled. Actual future bot discovery depends on TrueNAS's service and maintainer review; no future PR or deployment is claimed as already tested.
 
 References: [TrueNAS contribution guide](https://github.com/truenas/apps/blob/master/CONTRIBUTIONS.md), [catalog Renovate configuration](https://github.com/truenas/apps/blob/master/.github/renovate-config.js), [Renovate Docker versioning](https://docs.renovatebot.com/modules/versioning/docker/).
+
+Final stable image checks passed in disposable Docker fixtures: general component
+smoke validation recorded 20 passing records (including two metadata/cleanup
+records), Portainer integration passed 80 checks with no failures, and a direct
+2.62-to-2.63 upgrade plus restart preserved selected SQL data and filesystem
+markers. The upgrade fixture used a synthetic world, with no actual save or
+gameplay. These results are not native TrueNAS installation or upgrade evidence.
+No native TrueNAS, Unraid or Kubernetes deployment was tested, and no operator
+container was deployed. Image, source and PR checks do not establish 2.63 catalog
+availability or successful native deployment.

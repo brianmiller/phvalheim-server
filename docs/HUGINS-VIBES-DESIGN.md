@@ -248,28 +248,62 @@ tools/vibes/
 4. Extract to `buildpak/<ver>.tmp`, run the pak's own `selftest.sh` (`dotnet --version`,
    `git --version`, `ilspycmd --version`, publicizer present), rename to `buildpak/<ver>`, swap
    `current`. Step: "Unpacking", "Checking the toolchain".
-5. Harvest (§6.2) unless no world has server files; then this step is skipped and the UI shows
-   the "no game files yet" card with its two remedies.
-6. Smoke build: create a throwaway project from `basic-plugin` in `downloads/smoke`, `dotnet
-   build` it offline against the pak's NuGet cache. A green smoke build is the only honest
-   "installed". Step: "Compiling a test mod".
+5. Harvest (§6.2), or reuse an existing harvest when both its manifest and raw
+   `assembly_valheim.dll` exist. **2.63 change:** a configured `libs.source_world`
+   must be valid and have game files; installation rejects an invalid selection before Build
+   Pak lookup, even if a previous harvest exists. Only with no selection and no world with
+   game files may installation skip harvest and report "no game files yet".
+6. When libraries are available, smoke build: create a throwaway project from `basic-plugin`
+   in `downloads/smoke`, `dotnet build` it offline against the pak's NuGet cache. A failed
+   smoke build fails installation. Step: "Compiling a test mod". When harvest was skipped,
+   skip the smoke build too; the Build Pak is installed, but libraries must be harvested
+   after a world is created or updated.
 7. `settings.vibesInstalled = 1`, `vibesBuildpakVersion`, `phvEvent('notice', "Hugin's Vibes
-   installed (Build Pak x.y.z)")`, result `{pak, gameVersion, smoke: true}`.
+   installed (Build Pak x.y.z)")`, result `{success: true, pak, gameBuild, harvested, smoke}`.
+   With no game files, `gameBuild` and `smoke` are null and `harvested` is false.
 
 Every step is resumable: re-running `install` after a failure skips finished steps (pak dir
 present and self-tested → no re-download).
 
 ### 6.2 Harvest (job `harvest`)
 
-Source world: `libs.source_world` if set and present, else the world with the newest
-`game/valheim_server_Data/Managed/assembly_valheim.dll`. Copy the reference set (the Companion's
-`refresh-libs.sh` NEEDED list plus `assembly_valheim.dll` raw) into `libs/`. Run the publicizer
-(`BepInEx.AssemblyPublicizer.Cli` from the pak) → `assembly_valheim_publicized.dll`. BepInEx core
+**2.63 change (issue #161):** use the explicitly requested source world, or
+`libs.source_world` when no explicit override is supplied. A nonempty selection must have a
+valid world name and `game/valheim_server_Data/Managed/assembly_valheim.dll`; otherwise fail
+without falling back to another world. Only when no source is selected, choose the world
+with the newest assembly modification time. Missing or unreadable required references in
+that source fail the harvest rather than triggering another source selection.
+
+The required reference set in `lib/libs.php` contains the game assemblies, `netstandard.dll`,
+`Splatform.dll`, and the listed Unity/UnityEngine assemblies. Copy these into `libs/`, along
+with additional `UnityEngine.*.dll`, `Unity.*.dll`, and `assembly_*.dll` found in the source.
+Only `System.Memory.dll` and `System.Runtime.CompilerServices.Unsafe.dll` are optional:
+copy and hash each when present; when absent, remove any previous copy from `libs/` and
+check that removal succeeds. An unreadable optional file that is present, a failed removal,
+or a failed copy or hash fails the harvest. Their absence alone is supported by current
+Valheim builds and must not prevent installation.
+
+Publicize (`libs.publicize`, default on) with `BepInEx.AssemblyPublicizer.Cli` from the pak
+→ `assembly_valheim_publicized.dll`, and hash the generated assembly. BepInEx core
 (`BepInEx.dll`, `0Harmony.dll`) comes from the pak, **not** from the world (a world may be
-vanilla). Optionally (`libs.decompile`, default on) `ilspycmd -p -o libs/decompiled
-libs/assembly_valheim.dll` so the agent can grep the game's real source (§7.2 `game_source`).
-Game version = `assembly_valheim.dll` file version. Write `libs/manifest.json`. Re-harvest is one
-click in Settings → Libraries and is suggested when a world's assembly is newer than the harvest.
+vanilla). Optionally (`libs.decompile`, default on), decompile with the pak's `ilspycmd` into
+`libs/decompiled` so the agent can grep the game's real source (§7.2 `game_source`). A failed
+decompile is recorded but does not fail the harvest; compilation does not require it.
+
+Invalidate the previous `libs/manifest.json` before source validation or reference refresh;
+if invalidation fails, stop without refreshing references. Publish a new manifest only
+after the required harvest steps succeed, then read it back and verify it matches. A failed
+manifest write or verification fails the harvest and attempts to invalidate that manifest;
+failure to remove it is reported explicitly. A failed refresh must not retain previous
+metadata as evidence of success.
+
+Game identity is the Steam `buildid` from the source world's
+`game/steamapps/appmanifest_896660.acf` (`gameBuild`, null if unavailable) plus the raw
+`assembly_valheim.dll` SHA-256 (`assemblySha256`). Its file version is `0.0.0.0`, not a usable
+game version; `gameVersion` remains null. The manifest also records `sourceWorld`,
+`harvestedAt`, per-file SHA-256 hashes, publicizer/decompiler results, and the indexed type
+count. Re-harvest is one click in Settings → Libraries; the stale hint compares the newest
+candidate's available Steam build ID with the recorded `gameBuild`.
 
 ### 6.3 Build, package
 

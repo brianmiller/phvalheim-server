@@ -7,10 +7,10 @@ Windows containers or ARM hosts.
 ## 1. Review the stack and inputs
 
 The stack file is `portainer/docker-compose.yml` in the server repository. It pins the
-stable **2.62** image to this exact digest:
+stable **2.63** image to this exact digest:
 
 ```text
-theoriginalbrian/phvalheim-server:2.62@sha256:925c68966570452658a22eeda3d1aa74a7eddabd27a6ee7d5ac5e73d15842009
+theoriginalbrian/phvalheim-server:2.63@sha256:061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9
 ```
 
 It mounts two project-scoped named volumes: `data` at `/opt/stateful` for the database,

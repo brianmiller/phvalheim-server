@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.63 (2026-12-06)
+
+Hugin's Vibes installation accepts current Valheim installations without
+`System.Memory.dll` or `System.Runtime.CompilerServices.Unsafe.dll`. Only these two
+references become optional; required game and Unity references remain checked.
+Refresh removes stale optional copies and manifest entries. Invalid selected sources
+and incomplete harvests fail explicitly and invalidate stale success manifests.
+See [#161](https://github.com/brianmiller/phvalheim-server/issues/161) and
+[PR #162](https://github.com/brianmiller/phvalheim-server/pull/162).
+
+Recreate the PhValheim container while preserving both data and backups, then retry
+normal Vibes installation or use **Vibes Settings → Re-harvest** for an installed
+workshop. Build Pak 1.0.0, client and Companion are unchanged. The tested candidate
+also includes 54 Ubuntu package updates relative to the 2.62 base, including PHP,
+MySQL, nginx, OpenSSL and glibc. See the [release notes](docs/release-notes-2.63.md)
+for upgrade steps, validation evidence and known limitations.
+
 ## v2.62 (2026-11-06)
 
 The Gate world chooser now wraps into readable rows with large world lists, fixing

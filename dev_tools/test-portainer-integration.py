@@ -49,8 +49,8 @@ from fixture_analytics import assert_isolated, docker_args as analytics_args
 ROOT = Path(__file__).resolve().parents[1]
 PORTAINER_IMAGE = 'portainer/portainer-ce:2.45.3'
 DIND_IMAGE = 'docker:29.3.0-dind'
-IMAGE = ('theoriginalbrian/phvalheim-server:2.62@sha256:'
-         '925c68966570452658a22eeda3d1aa74a7eddabd27a6ee7d5ac5e73d15842009')
+IMAGE = ('theoriginalbrian/phvalheim-server:2.63@sha256:'
+         '061494f1de9128447f74b31dfdf593941c1120ca65d054bbdd94a0ae59ffbff9')
 SENDER = '/opt/stateless/engine/tools/pushAnalytics.sh'
 ENV = {'PHV_PUBLIC_PORT': '18080', 'PHV_ADMIN_PORT': '18081',
        'PHV_GAME_PORT_START': '31000', 'PHV_GAME_PORT_END': '31003'}

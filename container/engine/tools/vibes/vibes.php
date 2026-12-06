@@ -168,6 +168,8 @@ function jobInstall(PDO $pdo, array $doc, array $args, $step, $isCancelled) {
 	$step('Checking preconditions', 1);
 	$ai = vibesAiStatus($pdo);
 	if (!$ai['ok']) return ['success' => false, 'error' => $ai['reason'] . ' Hugin\'s Vibes needs an enabled AI provider with a model.'];
+	$selected = trim((string)vibesSetting($doc, 'libs.source_world', ''));
+	if ($selected !== '' && vibesHarvestSourceWorld($doc) === null) return ['success' => false, 'error' => "World '$selected' is invalid or has no game files to harvest."];
 	$step('Finding a Build Pak', 3);
 	$info = vibesPakReady() ? ['success' => true, 'version' => vibesPakManifest()['version'] ?? null, 'sizeBytes' => vibesPakManifest()['sizeBytes'] ?? null] : vibesPakReleaseInfo($doc);
 	if (!$info['success']) return ['success' => false, 'error' => $info['error']];
