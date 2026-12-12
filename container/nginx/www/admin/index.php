@@ -7468,15 +7468,22 @@ $totalCount = count($worlds);
                 </div>
             </div>
             <div class="ai-panel-toolbar">
+                <select class="ai-context-select" id="aiChatSelect" aria-label="Chat history" title="Chat history" onchange="aiLoadHistory('chat', this.value)">
+                    <option value="" disabled selected>New chat</option>
+                </select>
+                <button class="ai-chip-btn" id="aiOlderChats" onclick="aiLoadHistory('list')" hidden>Older chats</button>
+                <button class="ai-chip-btn" id="aiNewChatBtn" onclick="aiNewChat()" title="Start a new conversation and keep saved chats">&#9998; New chat</button>
+            </div>
+            <div class="ai-panel-toolbar">
                 <button class="ai-chip-btn" onclick="aiLoadDiagnostics(true)" title="Re-run the deterministic scan">&#8635; Rescan</button>
                 <button class="ai-chip-btn" onclick="aiRefreshAllModels()" title="Re-query every provider for its current model list">&#10227; Refresh models</button>
-                <button class="ai-chip-btn" onclick="aiNewChat()" title="Clear the conversation">&#9998; New chat</button>
                 <button class="ai-chip-btn" onclick="aiWizOpen()" title="Add an AI provider">+ Provider</button>
             </div>
         </div>
 
         <div class="ai-panel-body">
             <div class="ai-diagnostics" id="aiDiagnostics"></div>
+            <button class="ai-chip-btn" id="aiOlderTurns" onclick="aiLoadHistory('turns')" style="align-self:center;" hidden>Load older turns</button>
             <div class="ai-panel-messages" id="aiMessages"></div>
         </div>
 
@@ -7521,7 +7528,8 @@ $totalCount = count($worlds);
     /* ================================================================================
      * Hugin chat client
      *
-     * Talks to three endpoints:
+     * Endpoints:
+     *   adminAPI.php?action=aiHistory        saved chats and plain turns
      *   adminAPI.php?action=getAiProviders   registry + live-discovered models
      *   adminAPI.php?action=aiDiagnostics    the deterministic scan (no model involved)
      *   aiStream.php                         SSE chat
@@ -7533,7 +7541,13 @@ $totalCount = count($worlds);
 
     let aiProviders   = [];     // [{id, label, kind, model, models:[...], ...}]
     let aiKinds       = {};
-    let aiHistory     = [];     // [{role, content}] - plain turns only
+    let aiHistory     = [];     // Bounded provider context, independent of displayed pages.
+    let aiChatId      = null;
+    let aiSavedPairs  = 0;
+    let aiTurnCursor  = null;
+    let aiChatCursor  = null;
+    let aiHistoryOpened = false;
+    let aiHistoryRequest = null;
     let aiKnownWorlds = [];
     let aiBusy        = false;
     const AI_MAX_HISTORY = 500;
@@ -7989,7 +8003,8 @@ $totalCount = count($worlds);
         });
     }
 
-    function aiRenderNoProviderNotice() {
+    async function aiRenderNoProviderNotice() {
+        await aiInitialProviders;
         const box = document.getElementById('aiMessages');
         if (!box || box.querySelector('.ai-message')) return;
         if (aiProviders.filter(function (p) { return p.enabled; }).length) return;
@@ -8172,6 +8187,8 @@ $totalCount = count($worlds);
 
     async function aiShowCapabilities() {
         if (aiBusy) return;
+        if (aiHistoryRequest) await aiHistoryRequest;
+        if (aiBusy) return;
         aiAppend('user', 'What can Hugin do for me?');
         const bubble = aiAppend('assistant', '_Reading my own catalogue&hellip;_');
         try {
@@ -8187,7 +8204,7 @@ $totalCount = count($worlds);
         // Kept out of aiHistory on purpose: it is a UI affordance, not part of the
         // conversation, and feeding a long capability dump back as context on every
         // subsequent turn would cost tokens for no benefit.
-        document.getElementById('aiMessages').scrollTop = 1e9;
+        if (bubble.isConnected) document.getElementById('aiMessages').parentElement.scrollTop = 1e9;
     }
 
     /* ---- Hugin ---------------------------------------------------------------------
@@ -8236,13 +8253,18 @@ $totalCount = count($worlds);
 
     /* ---- chat --------------------------------------------------------------------- */
 
-    function aiAppend(role, text) {
-        const box = document.getElementById('aiMessages');
+    function aiMessage(role, text) {
         const el  = document.createElement('div');
         el.className = 'ai-message ' + role;
         el.innerHTML = '<div class="ai-message-content">' + (role === 'user' ? aiEsc(text) : aiMd(text)) + '</div>';
+        return el;
+    }
+
+    function aiAppend(role, text) {
+        const box = document.getElementById('aiMessages');
+        const el = aiMessage(role, text);
         box.appendChild(el);
-        box.scrollTop = box.scrollHeight;
+        box.parentElement.scrollTop = box.parentElement.scrollHeight;
         return el;
     }
 
@@ -8251,11 +8273,124 @@ $totalCount = count($worlds);
         if (f) f.textContent = msg || '';
     }
 
+    function aiChatControls() {
+        const locked = aiBusy || !!aiHistoryRequest;
+        for (const id of ['aiChatSelect', 'aiNewChatBtn', 'aiOlderChats', 'aiOlderTurns']) {
+            document.getElementById(id).disabled = locked;
+        }
+        document.getElementById('aiSendBtn').disabled = aiBusy;
+    }
+
+    function aiLoadHistory(mode, id = aiChatId) {
+        if (aiBusy || aiHistoryRequest) return;
+        aiHistoryRequest = aiReadHistory(mode, id).finally(function () {
+            aiHistoryRequest = null;
+            aiChatControls();
+        });
+        aiChatControls();
+    }
+
+    async function aiReadHistory(mode, id) {
+        const select = document.getElementById('aiChatSelect');
+        const older = document.getElementById('aiOlderChats');
+        // Prefer stable server cursors when available. Count only saved pairs and chats otherwise.
+        const offset = mode === 'turns' ? (aiTurnCursor ?? aiSavedPairs) : 0;
+        const listOffset = mode === 'list' ? (aiChatCursor ?? select.options.length - 1) : 0;
+        let url = 'adminAPI.php?action=aiHistory&offset=' + offset + '&list_offset=' + listOffset;
+        if (id) url += '&chat_id=' + encodeURIComponent(id);
+        aiFoot('Loading chat history…');
+        try {
+            const res = await fetch(url, { cache: 'no-store' });
+            const data = await res.json();
+            if (!data.success) throw new Error(data.error || 'History unavailable');
+            if (mode === 'latest' || mode === 'list') {
+                const known = new Set(Array.from(select.options, o => o.value));
+                for (const chat of data.chats) {
+                    if (!known.has(chat.id)) select.add(new Option(chat.title, chat.id));
+                }
+                aiChatCursor = data.next_list_offset ?? null;
+                older.hidden = !data.more_chats;
+                older.textContent = 'Older chats';
+            }
+            if (mode !== 'list') {
+                if (id && data.chat_id !== id) throw new Error('Chat unavailable');
+                aiDisplayTurns(data.chat_id, data.turns, data.more, mode === 'turns');
+                aiTurnCursor = data.next_offset ?? null;
+            }
+            aiFoot('');
+            return true;
+        } catch (e) {
+            if (mode === 'latest') {
+                older.textContent = 'Load chats';
+                older.hidden = false;
+            }
+            aiFoot('Could not load chat history: ' + e.message);
+            return false;
+        } finally {
+            select.value = aiChatId || '';
+        }
+    }
+
+    function aiDisplayTurns(id, turns, more, prepend) {
+        const box = document.getElementById('aiMessages');
+        const body = box.parentElement;
+        const page = document.createDocumentFragment();
+        for (const turn of turns) {
+            page.append(aiMessage('user', turn.user), aiMessage('assistant', turn.assistant));
+        }
+        const anchor = prepend && box.firstElementChild;
+        const top = anchor && anchor.getBoundingClientRect().top;
+        document.getElementById('aiOlderTurns').hidden = !more;
+        if (prepend) {
+            box.prepend(page);
+            if (anchor) body.scrollTop += anchor.getBoundingClientRect().top - top;
+        } else {
+            aiChatId = id;
+            aiSavedPairs = 0;
+            aiDegradedShown = false;
+            aiHistory = turns.slice(-AI_MAX_HISTORY / 2).flatMap(turn => [
+                {role: 'user', content: turn.user}, {role: 'assistant', content: turn.assistant}
+            ]);
+            box.replaceChildren(page);
+            aiRenderNoProviderNotice();
+            body.scrollTop = turns.length ? body.scrollHeight : 0;
+        }
+        aiSavedPairs += turns.length;
+    }
+
     function aiNewChat() {
-        aiHistory = [];
-        document.getElementById('aiMessages').innerHTML = '';
+        if (aiBusy || aiHistoryRequest) return;
+        aiDisplayTurns(null, [], false, false);
+        aiTurnCursor = null;
+        document.getElementById('aiChatSelect').value = '';
+        document.getElementById('aiInput').value = '';
         aiFoot('');
-        aiRenderNoProviderNotice();
+        document.getElementById('aiInput').focus();
+    }
+
+    function aiRecordReply(result, text, reply, summary) {
+        if (summary) aiHistory = [{ role: 'user', content: summary }];
+        aiHistory.push({ role: 'user', content: text }, { role: 'assistant', content: reply });
+        aiHistory = aiHistory.slice(-AI_MAX_HISTORY);
+
+        if (result.chat_id) {
+            aiChatId = result.chat_id;
+            const select = document.getElementById('aiChatSelect');
+            const option = Array.from(select.options).find(o => o.value === aiChatId)
+                        || new Option(text.slice(0, 80), aiChatId);
+            select.insertBefore(option, select.options[1] || null);
+            select.value = aiChatId;
+            if (!result.history_error) aiSavedPairs++;
+        }
+        const box = document.getElementById('aiMessages');
+        if (result.history_error) {
+            const warning = document.createElement('div');
+            warning.className = 'ai-degraded';
+            warning.setAttribute('role', 'alert');
+            warning.textContent = 'Reply complete. ' + result.history_error;
+            box.appendChild(warning);
+        }
+        box.parentElement.scrollTop = box.parentElement.scrollHeight;
     }
 
     async function aiSend(preset) {
@@ -8267,19 +8402,29 @@ $totalCount = count($worlds);
         const panel = document.getElementById('aiPanel');
         if (!panel.classList.contains('open')) toggleAiPanel();
 
-        const sel = aiCurrentSelection();
-        if (!sel.providerId || !sel.model) {
-            aiAppend('error', 'Pick a provider and model first, or add one with **+ Provider**.');
-            return;
-        }
-
-        if (preset === undefined) input.value = '';
-        aiAppend('user', text);
-        aiHistory.push({ role: 'user', content: text });
-        if (aiHistory.length > AI_MAX_HISTORY) aiHistory = aiHistory.slice(-AI_MAX_HISTORY);
-
         aiBusy = true;
-        document.getElementById('aiSendBtn').disabled = true;
+        aiChatControls();
+        try {
+            if (aiHistoryRequest && !(await aiHistoryRequest)) {
+                if (preset !== undefined && !input.value) input.value = text;
+                return;
+            }
+            await aiInitialProviders;
+            const sel = aiCurrentSelection();
+            if (!sel.providerId || !sel.model) {
+                aiAppend('error', 'Pick a provider and model first, or add one with **+ Provider**.');
+                return;
+            }
+            if (preset === undefined && input.value.trim() === text) input.value = '';
+            await aiSendTurn(text, sel);
+        } finally {
+            aiBusy = false;
+            aiChatControls();
+        }
+    }
+
+    async function aiSendTurn(text, sel) {
+        aiAppend('user', text);
 
         const bubble  = aiAppend('assistant', '');
         const content = bubble.querySelector('.ai-message-content');
@@ -8350,18 +8495,22 @@ $totalCount = count($worlds);
             if (header) setTimeout(function () { header.className = 'ai-hugin ai-panel-hugin idle'; }, 820);
         };
 
+        const request = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id:     aiChatId,
+                message:     text,
+                history:     aiHistory,
+                world:       (document.getElementById('aiWorldSelect') || {}).value || '',
+                provider_id: sel.providerId,
+                model:       sel.model
+            })
+        };
+        let streamStarted = false;
+        let summary = null;
         try {
-            const res = await fetch('aiStream.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    message:     text,
-                    history:     aiHistory.slice(0, -1),
-                    world:       (document.getElementById('aiWorldSelect') || {}).value || '',
-                    provider_id: sel.providerId,
-                    model:       sel.model
-                })
-            });
+            const res = await fetch('aiStream.php', request);
 
             if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
 
@@ -8369,7 +8518,7 @@ $totalCount = count($worlds);
             const decoder = new TextDecoder();
             let buf = '';
 
-            for (;;) {
+            stream: for (;;) {
                 const chunk = await reader.read();
                 if (chunk.done) break;
                 buf += decoder.decode(chunk.value, { stream: true });
@@ -8384,6 +8533,7 @@ $totalCount = count($worlds);
 
                     let ev;
                     try { ev = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+                    streamStarted = true;
 
                     if (ev.type === 'delta') {
                         if (acc === '') {
@@ -8394,9 +8544,9 @@ $totalCount = count($worlds);
                         }
                         acc += ev.text;
                         content.innerHTML = aiMd(acc) + '<span class="ai-cursor"></span>';
-                        document.getElementById('aiMessages').scrollTop = 1e9;
+                        document.getElementById('aiMessages').parentElement.scrollTop = 1e9;
                     } else if (ev.type === 'memory') {
-                        aiHistory=[{role:'user',content:ev.summary},{role:'user',content:text}];
+                        summary = ev.summary;
                     } else if (['compaction','queue','waiting','context'].includes(ev.type)) {
                         aiFoot(ev.type==='context' ? 'Estimated context: '+ev.tokens+' / '+ev.budget+' tokens · '+ev.reserved+' reserved for reply' : ev.text);
                     } else if (ev.type === 'tool') {
@@ -8444,6 +8594,7 @@ $totalCount = count($worlds);
                         // card describes itself. Showing it beats an error plus a silent
                         // pending change the operator never saw.
                         aiRenderProposals(ev.proposals);
+                        break stream;
                     } else if (ev.type === 'done') {
                         finish('done');
                         aiRenderProposals(ev.proposals);
@@ -8461,13 +8612,14 @@ $totalCount = count($worlds);
                         const tok = u.total_tokens || u.totalTokenCount
                                  || ((u.input_tokens || 0) + (u.output_tokens || 0)) || 0;
                         aiFoot(ev.model + ' · ' + secs + 's' + (tok ? ' · ' + tok + ' tokens' : ''));
+                        aiRecordReply(ev, text, acc, summary);
+                        break stream;
                     }
                 }
             }
 
             if (acc) {
                 content.innerHTML = aiMd(acc);
-                aiHistory.push({ role: 'assistant', content: acc });
             } else if (bubble.className.indexOf('error') < 0) {
                 // The stream opened, said `start`, and then stopped without a single delta,
                 // tool or done event. Previously this left an EMPTY GREY BUBBLE and nothing
@@ -8483,6 +8635,15 @@ $totalCount = count($worlds);
                 );
             }
         } catch (e) {
+            // Once the server has started work, replaying the POST could repeat an action.
+            if (streamStarted) {
+                aiFoot('Stream interrupted: ' + e.message);
+                if (!finished) {
+                    bubble.className = 'ai-message error';
+                    content.textContent = acc || 'The connection was interrupted.';
+                }
+                return;
+            }
             // A stream that never opened is usually a proxy that will not pass
             // text/event-stream. The non-streaming endpoint is the same conversation
             // without the typing effect, so fall back rather than fail.
@@ -8492,21 +8653,13 @@ $totalCount = count($worlds);
             setState('working');
             say('Stream refused — asking again the plain way', '');
             try {
-                const res = await fetch('adminAPI.php?action=aiHelper', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        message: text, history: aiHistory.slice(0, -1),
-                        world: (document.getElementById('aiWorldSelect') || {}).value || '',
-                        provider_id: sel.providerId, model: sel.model
-                    })
-                });
+                const res = await fetch('adminAPI.php?action=aiHelper', request);
                 const d = await res.json();
                 if (d.success) {
                     content.innerHTML = aiMd(d.reply);
-                    if(d.summary) aiHistory=[{role:'user',content:d.summary},{role:'user',content:text}];
-                    aiHistory.push({ role: 'assistant', content: d.reply });
+                    aiRenderProposals(d.proposals);
                     aiFoot((d.model || '') + ' · non-streaming fallback');
+                    aiRecordReply(d, text, d.reply, d.summary);
                 } else {
                     bubble.className = 'ai-message error';
                     content.innerHTML = aiMd('**' + (d.error || 'Request failed') + '**');
@@ -8515,14 +8668,9 @@ $totalCount = count($worlds);
                 bubble.className = 'ai-message error';
                 content.innerHTML = aiMd('**' + e2.message + '**');
             }
+        } finally {
+            finish(bubble.className.indexOf('error') >= 0 ? 'error' : 'done');
         }
-
-        // Unconditional: clearInterval here or a failed request leaves a timer ticking in
-        // the background for the life of the page, and the strip stranded mid-animation.
-        finish(bubble.className.indexOf('error') >= 0 ? 'error' : 'done');
-
-        aiBusy = false;
-        document.getElementById('aiSendBtn').disabled = false;
     }
 
     function toggleAiPanel() {
@@ -8534,6 +8682,10 @@ $totalCount = count($worlds);
             aiRenderContextOptions();
             aiRenderQuickPrompts();
             aiLoadDiagnostics(false);
+            if (!aiHistoryOpened) {
+                aiHistoryOpened = true;
+                aiLoadHistory('latest');
+            }
             aiRenderNoProviderNotice();
             document.getElementById('aiInput').focus();
         }
@@ -8971,7 +9123,7 @@ $totalCount = count($worlds);
         if (row) window.lastSelectedWorld = row.getAttribute('data-world');
     });
 
-    aiLoadProviders(0, false);
+    const aiInitialProviders = aiLoadProviders(0, false);
 
     // Deep link from a log-viewer window that lost its opener.
     (function () {

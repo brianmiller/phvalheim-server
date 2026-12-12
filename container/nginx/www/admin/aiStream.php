@@ -10,7 +10,7 @@
  *   {"type":"start"}
  *   {"type":"tool",  "name":"read_log", "args":{...}}
  *   {"type":"delta", "text":"..."}
- *   {"type":"done",  "usage":{...}, "model":"...", "trace":[...]}
+ *   {"type":"done",  "usage":{...}, "model":"...", "trace":[...], "chat_id":"..."}
  *   {"type":"error", "error":"..."}
  *
  * The request arrives as a POST body; EventSource cannot POST, so the client uses fetch()
@@ -22,6 +22,7 @@ include '/opt/stateless/nginx/www/includes/config_env_puller.php';
 include '/opt/stateless/nginx/www/includes/phvalheim-frontend-config.php';
 require_once '/opt/stateless/nginx/www/includes/aiproviders.php';
 require_once '/opt/stateless/nginx/www/includes/aicontext.php';
+require_once __DIR__ . '/../includes/aihistory.php';
 
 header('Content-Type: text/event-stream');
 header('Cache-Control: no-cache');
@@ -29,6 +30,16 @@ header('Connection: keep-alive');
 // nginx buffers proxied responses by default, which holds the whole stream until the
 // request completes and defeats the point. This header is the documented opt-out.
 header('X-Accel-Buffering: no');
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    try {
+        aiHistoryInit();
+        $historyReady = true;
+    } catch (Throwable $e) {
+        // Report the archive failure on done so the client never resends the turn.
+        $historyReady = false;
+    }
+}
 
 // PHP's own output buffering has to go too, or ob_flush() below has nothing to flush
 // through and the deltas still arrive in one lump.
@@ -96,6 +107,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $input = json_decode(file_get_contents('php://input'), true) ?: [];
 
 $message    = trim((string)($input['message'] ?? ''));
+$chatId     = $input['chat_id'] ?? null;
 $history    = is_array($input['history'] ?? null) ? $input['history'] : [];
 $world      = (string)($input['world'] ?? '');
 $providerId = (int)($input['provider_id'] ?? 0);
@@ -179,7 +191,7 @@ if (!$result['success']) {
         'proposals' => $proposals,
     ]);
 } else {
-    sse([
+    $done = [
         'type'  => 'done',
         'usage' => $result['usage'] ?? null,
         'model' => $result['model'] ?? $provider['model'],
@@ -191,5 +203,14 @@ if (!$result['success']) {
         // '' normally; 'text' when the endpoint refused the tools parameter and the reply
         // was produced without any ability to inspect the server.
         'degraded'  => $result['degraded'] ?? '',
-    ]);
+    ];
+    try {
+        $done['chat_id'] = $historyReady ? AiHistory::append($chatId, $message, $done['content']) : null;
+    } catch (Throwable $e) {
+        $done['chat_id'] = null;
+    }
+    if ($done['chat_id'] === null) {
+        $done['history_error'] = 'Hugin chat history is unavailable.';
+    }
+    sse($done);
 }

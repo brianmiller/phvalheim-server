@@ -64,7 +64,7 @@ budgets can include reasoning tokens. Compaction summarizes older exchanges whil
 the latest request and the last complete tool exchange, and reserves room for the response.
 Oversized current requests are rejected with guidance instead of sending a known oversized
 request. Summary input may be clipped at the middle to fit; important requirements should
-remain in the current request or Vibes project notes. Hugin chat history lives in the open page and is cleared on reload; Vibes summaries persist with the project session.
+remain in the current request or Vibes project notes.
 
 The concurrency limit governs this PhValheim server's requests, not other clients of your
 gateway. Waiting requests show queue status, honor Stop and the turn deadline, and fail with
@@ -77,3 +77,24 @@ time. Discovery has its own limit. External reverse proxies can impose shorter l
 configure those separately. Streaming chat emits waiting heartbeats, and the bundled admin
 nginx allows long non-streaming requests. Limits and cancellation stop further model calls
 and tool dispatches; they do not roll back a tool action already completed.
+
+## Chat history
+
+**Stable 2.63** keeps Hugin chat only in the open page. Reloading clears the conversation.
+Vibes summaries stay with the project session.
+
+### Saved chats (unreleased development feature)
+
+After a reload, open **Ask Hugin** to resume your latest saved chat. Choose another chat
+from **Chat history** or select **New chat** to start fresh and keep saved chats.
+**Older chats** adds more conversations to the list. **Load older turns** shows earlier
+messages in the current chat. Reopening a chat restores text only and never replays proposals.
+
+Hugin saves completed question and reply pairs on the server volume under
+`/opt/stateful/ai/history`. A private one-year cookie links each admin browser to its chats.
+If you clear the cookie or it expires, that browser loses access to its saved chats.
+
+Each browser can keep up to **10 MiB** of pairs serialized as JSON across all chats.
+To make room, Hugin removes the least recently updated chats first, then the oldest pairs
+in the current chat if needed. Loading older turns for reading does not expand the model's
+context or add those turns to its next request.
