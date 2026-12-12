@@ -53,31 +53,33 @@ function vibesPakManifestFromTar($tarFile) {
 		if ($depth <= 1 && ($best === null || $depth < substr_count(trim($best, '/'), '/'))) $best = $m;
 	}
 	if ($best === null) return null;
-	$r = vibesRun(['/usr/bin/tar', '-xzOf', $tarFile, $best], null, null, 300);
+	$r = vibesRun(['/usr/bin/tar', '-xzOf', $tarFile, '--', $best], null, null, 300);
 	if (!$r['ok']) return null;
 	$j = json_decode($r['out'], true);
 	return is_array($j) ? $j : null;
 }
 
 function vibesPakCompatible($m) {
-	return is_array($m)
-	    && in_array((int)($m['pakFormat'] ?? 0), VIBES_PAK_FORMATS, true)
-	    && (string)($m['base'] ?? '') === VIBES_PAK_BASE;
+	$format = $m['pakFormat'] ?? null;
+	return (is_int($format) || (is_string($format) && preg_match('/\A[0-9]+\z/', $format)))
+	    && in_array((int)$format, VIBES_PAK_FORMATS, true)
+	    && ($m['base'] ?? null) === VIBES_PAK_BASE;
 }
 
 /**
  * Which Build Pak would we install? {success, version, sizeBytes, components, pakFormat, base,
  * url, sha256Url, prerelease, error}. Honours buildpak.override_url (an https:// tarball or a
  * file:///opt/stateful/... path) and advanced.allow_prerelease_pak. Cached one hour unless $force.
+ * A forced re-download also disables the stale fallback on a failed GitHub lookup.
  */
-function vibesPakReleaseInfo(array $doc, $force = false) {
+function vibesPakReleaseInfo(array $doc, $force = false, $allowStale = true) {
 	$base = ['success' => false, 'version' => null, 'sizeBytes' => null, 'components' => null, 'pakFormat' => null,
 	         'base' => null, 'url' => null, 'sha256Url' => null, 'prerelease' => false, 'error' => null];
 	$override = trim((string)vibesSetting($doc, 'buildpak.override_url', ''));
 	if ($override !== '') {
 		if (strncmp($override, 'file://', 7) === 0) {
-			$path = substr($override, 7);
-			if (strncmp($path, '/opt/stateful/', 14) !== 0 || !is_file($path)) {
+			$path = realpath(substr($override, 7));
+			if ($path === false || !str_starts_with($path, '/opt/stateful/') || !is_file($path) || is_link($path . '.sha256')) {
 				return ['error' => "Build Pak override '$override' is not a readable file under /opt/stateful."] + $base;
 			}
 			$m = vibesPakManifestFromTar($path);
@@ -85,7 +87,7 @@ function vibesPakReleaseInfo(array $doc, $force = false) {
 			if (!vibesPakCompatible($m)) return ['error' => sprintf("The pak at '%s' is pakFormat %s for '%s'; this server accepts formats %s for '%s'.", $path, $m['pakFormat'] ?? '?', $m['base'] ?? '?', implode(',', VIBES_PAK_FORMATS), VIBES_PAK_BASE)] + $base;
 			return ['success' => true, 'version' => (string)($m['version'] ?? 'local'), 'sizeBytes' => (int)filesize($path),
 			        'components' => $m['components'] ?? null, 'pakFormat' => (int)$m['pakFormat'], 'base' => $m['base'],
-			        'url' => $override, 'sha256Url' => is_file($path . '.sha256') ? 'file://' . $path . '.sha256' : null, 'prerelease' => false, 'error' => null];
+			        'url' => 'file://' . $path, 'sha256Url' => is_file($path . '.sha256') ? 'file://' . $path . '.sha256' : null, 'prerelease' => false, 'error' => null];
 		}
 		if (strncmp($override, 'https://', 8) !== 0) return ['error' => 'Build Pak override must be https:// or file:///opt/stateful/...'] + $base;
 		// Version and components are only known after download (install fills them from the
@@ -111,7 +113,7 @@ function vibesPakReleaseInfo(array $doc, $force = false) {
 	                                    ['Accept: application/vnd.github+json', 'X-GitHub-Api-Version: 2022-11-28']);
 	if ($code !== 200 || ($rows = json_decode($body, true)) === null || !is_array($rows)) {
 		$stale = $cache[$key] ?? null;
-		if (is_array($stale) && !empty($stale['success'])) { unset($stale['_t']); return $stale + $base; }
+		if ($allowStale && is_array($stale) && !empty($stale['success'])) { unset($stale['_t']); return $stale + $base; }
 		$why = $code === 403 || $code === 429 ? 'GitHub API rate limit reached; try again in an hour' : ($err !== '' ? "curl: $err" : "HTTP $code");
 		return ['error' => "Could not look up Build Pak releases for $repo ($why)."] + $base;
 	}
@@ -235,96 +237,141 @@ function vibesPakExpectedSha($sha256Url) {
 	return preg_match('/\b([a-f0-9]{64})\b/i', $body, $m) ? strtolower($m[1]) : null;
 }
 
-/**
- * The whole pak install: download -> sha256 -> extract to <ver>.tmp -> selftest -> rename -> swap
- * `current` -> prune. Resumable: a pak directory that already self-tests is swapped in without a
- * download. $step($label, $progress, $detail) reports; $isCancelled() is polled between phases.
- * Returns ['success' => bool, 'version' => ..., 'error' => ...].
- */
-function vibesPakInstall(array $info, $step, $isCancelled) {
+function vibesPakVersionSafe($ver) {
+	return is_string($ver) && preg_match('/\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,31}\z/', $ver)
+	    && $ver !== 'current' && !str_ends_with($ver, '.tmp');
+}
+
+/** Keep the old directory and link until the caller has accepted the active pak. */
+function vibesPakInstall(array $info, $step, $isCancelled, $force = false, $accept = null) {
+	$dir = vibesPath('buildpak');
 	$dl = vibesDownloadsDir();
-	@mkdir($dl, 0775, true);
 	$ver = $info['version'];
-	if ($ver !== null && is_dir(vibesPath("buildpak/$ver")) && vibesPakSelftest(vibesPath("buildpak/$ver"))[0]) {
-		$step('Checking the toolchain', 90, "Build Pak $ver is already extracted and healthy");
-		vibesPakSwapCurrent($ver);
-		vibesPakPrune();
-		return ['success' => true, 'version' => $ver, 'error' => null];
-	}
-	$tar = $dl . '/' . ($ver !== null ? sprintf(VIBES_PAK_ASSET, $ver) : 'buildpak-override.tar.gz');
-	$sizeTxt = $info['sizeBytes'] ? ' (' . vibesHumanBytes($info['sizeBytes']) . ')' : '';
-	$label = "Downloading Build Pak$sizeTxt";
-	$step($label, 0, '');
-	[$ok, $err] = vibesPakDownload($info['url'], $tar, $info['sizeBytes'], function ($pct, $now, $total) use ($step, $label) {
-		$step($label, $pct, vibesHumanBytes($now) . ' of ' . vibesHumanBytes($total));
-	}, $isCancelled);
-	if (!$ok) { @unlink($tar); return ['success' => false, 'version' => $ver, 'error' => $err === 'cancelled' ? 'cancelled' : "Build Pak download failed: $err"]; }
-	if ($isCancelled()) { @unlink($tar); return ['success' => false, 'version' => $ver, 'error' => 'cancelled']; }
-
-	$step('Verifying the download', -1, 'sha256');
-	$expected = vibesPakExpectedSha($info['sha256Url'] ?? null);
-	$actual = vibesSha256File($tar);
-	if ($expected !== null && $expected !== $actual) {
-		@unlink($tar);
-		return ['success' => false, 'version' => $ver, 'error' => "Build Pak checksum mismatch (expected $expected, got $actual). The download was discarded."];
-	}
-	if ($expected === null && strncmp($info['url'], 'file://', 7) !== 0 && empty($info['_allowUnverified'])) {
-		// A release without its .sha256 asset is a release we did not build. Refuse rather than
-		// extract and run an unverified toolchain.
-		@unlink($tar);
-		return ['success' => false, 'version' => $ver, 'error' => 'The Build Pak release has no .sha256 asset; refusing to install an unverified toolchain.'];
+	$fail = function ($error) use (&$ver) { return ['success' => false, 'version' => $ver, 'error' => $error]; };
+	if ($ver !== null && !vibesPakVersionSafe($ver)) return $fail('Invalid Build Pak version.');
+	if (is_link($dir) || is_link($dl)) return $fail('Invalid Build Pak or downloads directory.');
+	$current = vibesPakCurrent();
+	$previous = @readlink($current);
+	if (($previous === false && (file_exists($current) || is_link($current)))
+	    || ($previous !== false && (!vibesPakVersionSafe($previous) || is_link("$dir/$previous")))) {
+		return $fail('Invalid buildpak/current link.');
 	}
 
-	if ($ver === null) {
-		$m = vibesPakManifestFromTar($tar);
-		if (!is_array($m) || !vibesPakCompatible($m)) { @unlink($tar); return ['success' => false, 'version' => null, 'error' => 'The downloaded tarball is not a Build Pak this server accepts (manifest.json missing or incompatible).']; }
-		$ver = (string)($m['version'] ?? 'override');
-	}
-	if (!preg_match('/^[A-Za-z0-9._-]{1,32}$/', $ver)) { @unlink($tar); return ['success' => false, 'version' => $ver, 'error' => "Refusing pak version string '$ver'."]; }
+	$nonce = bin2hex(random_bytes(12));
+	$stage = "$dir/.stage-$nonce";
+	$backup = "$dir/.previous-$nonce";
+	$tar = "$dl/.pak-$nonce.tar.gz";
+	$candidate = null;
+	$staged = $replaced = $moved = $swapped = $accepted = false;
+	try {
+		$cached = !$force && $ver !== null && !is_link("$dir/$ver") && is_dir("$dir/$ver") && vibesPakSelftest("$dir/$ver", $ver)[0];
+		if ($cached) {
+			$step('Checking the toolchain', 90, "Build Pak $ver is already extracted and healthy");
+		} else {
+			if (!@mkdir($stage, 0775, true)) return $fail('Could not create the Build Pak staging directory.');
+			$staged = true;
+			$sizeTxt = $info['sizeBytes'] ? ' (' . vibesHumanBytes($info['sizeBytes']) . ')' : '';
+			$label = "Downloading Build Pak$sizeTxt";
+			$step($label, 0, '');
+			[$ok, $err] = vibesPakDownload($info['url'], $tar, $info['sizeBytes'], function ($pct, $now, $total) use ($step, $label) {
+				$step($label, $pct, vibesHumanBytes($now) . ' of ' . vibesHumanBytes($total));
+			}, $isCancelled);
+			if (!$ok) return $fail($err === 'cancelled' ? 'cancelled' : "Build Pak download failed: $err");
+			if ($isCancelled()) return $fail('cancelled');
 
-	$tmp = vibesPath("buildpak/$ver.tmp");
-	vibesRmTree($tmp);
-	@mkdir($tmp, 0775, true);
-	$step('Unpacking', -1, vibesHumanBytes(filesize($tar)));
-	$r = vibesRun(['/usr/bin/tar', '-xzf', $tar, '-C', $tmp], null, null, 1800);
-	if (!$r['ok']) { vibesRmTree($tmp); @unlink($tar); return ['success' => false, 'version' => $ver, 'error' => 'Extracting the Build Pak failed: ' . trim(substr($r['err'], 0, 300))]; }
-	// A tarball built with a top-level directory is hoisted so <ver>/manifest.json is the layout.
-	if (!is_file("$tmp/manifest.json")) {
-		$entries = array_values(array_diff(scandir($tmp) ?: [], ['.', '..']));
-		if (count($entries) === 1 && is_dir("$tmp/{$entries[0]}") && is_file("$tmp/{$entries[0]}/manifest.json")) {
-			$inner = "$tmp/{$entries[0]}";
-			foreach (array_diff(scandir($inner) ?: [], ['.', '..']) as $e) @rename("$inner/$e", "$tmp/$e");
-			@rmdir($inner);
+			$step('Verifying the download', -1, 'sha256');
+			$expected = vibesPakExpectedSha($info['sha256Url'] ?? null);
+			$actual = vibesSha256File($tar);
+			if ($expected !== null && $expected !== $actual) {
+				return $fail("Build Pak checksum mismatch (expected $expected, got $actual). The download was discarded.");
+			}
+			if ($expected === null && (!empty($info['sha256Url']) || !str_starts_with($info['url'], 'file://'))) {
+				return $fail('The Build Pak release has no usable .sha256 asset; refusing to install an unverified toolchain.');
+			}
+
+			$step('Unpacking', -1, vibesHumanBytes(filesize($tar)));
+			$r = vibesRun(['/usr/bin/tar', '-xzf', $tar, '-C', $stage], null, null, 1800);
+			if (!$r['ok']) return $fail('Extracting the Build Pak failed: ' . trim(substr($r['err'], 0, 300)));
+			@unlink($tar);
+			if ($isCancelled()) return $fail('cancelled');
+
+			$candidate = $stage;
+			if (!is_file("$stage/manifest.json")) {
+				$entries = array_values(array_diff(scandir($stage) ?: [], ['.', '..']));
+				if (count($entries) !== 1 || is_link("$stage/{$entries[0]}") || !is_dir("$stage/{$entries[0]}")) {
+					return $fail('The extracted Build Pak has no manifest.json at its top level.');
+				}
+				$candidate = "$stage/{$entries[0]}";
+			}
+			if ($ver === null) {
+				if (is_link("$candidate/manifest.json")) return $fail('Invalid Build Pak manifest.');
+				$ver = vibesReadJson("$candidate/manifest.json")['version'] ?? null;
+				if (!vibesPakVersionSafe($ver)) return $fail('Invalid Build Pak version.');
+			}
+			$step('Checking the toolchain', -1, 'selftest.sh');
+			[$ok, $detail] = vibesPakSelftest($candidate, $ver);
+			if ($isCancelled()) return $fail('cancelled');
+			if (!$ok) return $fail("The Build Pak failed its self-test: $detail");
 		}
+
+		$step('Activating the Build Pak', -1, $ver);
+		if ($isCancelled()) return $fail('cancelled');
+		$final = "$dir/$ver";
+		if ($candidate !== null) {
+			if (is_link($final)) return $fail('Invalid Build Pak destination.');
+			if (file_exists($final)) {
+				if (!is_dir($final) || !@rename($final, $backup)) return $fail('Could not preserve the previous Build Pak.');
+				$replaced = true;
+			}
+			if (!@rename($candidate, $final)) return $fail('Could not move the Build Pak into place.');
+			$moved = true;
+		}
+		if (!vibesPakSwapCurrent($ver)) return $fail('Could not switch buildpak/current to the new Build Pak.');
+		$swapped = true;
+		clearstatcache(true);
+		if ($isCancelled()) return $fail('cancelled');
+		if ($accept !== null) {
+			$result = $accept($ver, $previous);
+			if (!$result['success']) return $fail($result['error']);
+		}
+		$accepted = true;
+	} finally {
+		if ($staged) @unlink($tar);
+		if (!$accepted) {
+			if ($swapped && $previous !== $ver) {
+				$restored = $previous === false ? @unlink($current) : vibesPakSwapCurrent($previous);
+				if (!$restored) throw new RuntimeException('Could not restore the previous Build Pak link.');
+			}
+			if ($moved && !@rename($final, $candidate)) throw new RuntimeException('Could not move the rejected Build Pak out of the way.');
+			if ($replaced && !@rename($backup, $final)) throw new RuntimeException('Could not restore the previous Build Pak directory.');
+			clearstatcache(true);
+		}
+		if ($staged && !is_link($stage) && is_dir($stage)) vibesRmTree($stage);
 	}
-	if (!is_file("$tmp/manifest.json")) { vibesRmTree($tmp); return ['success' => false, 'version' => $ver, 'error' => 'The extracted Build Pak has no manifest.json at its top level.']; }
-	@unlink($tar);
-	if ($isCancelled()) { vibesRmTree($tmp); return ['success' => false, 'version' => $ver, 'error' => 'cancelled']; }
-
-	$step('Checking the toolchain', -1, 'selftest.sh');
-	[$ok, $detail] = vibesPakSelftest($tmp);
-	if (!$ok) { vibesRmTree($tmp); return ['success' => false, 'version' => $ver, 'error' => "The Build Pak failed its self-test: $detail"]; }
-
-	$final = vibesPath("buildpak/$ver");
-	vibesRmTree($final);
-	if (!@rename($tmp, $final)) return ['success' => false, 'version' => $ver, 'error' => "Could not move the pak into place ($final)."];
-	vibesPakSwapCurrent($ver);
-	vibesPakPrune();
-	vibesPakCleanDownloads();
-	return ['success' => true, 'version' => $ver, 'error' => null, 'selftest' => $detail];
+	if ($replaced) vibesRmTree($backup);
+	if ($accept === null) {
+		vibesPakPrune($previous);
+		if (!$cached && !$force) vibesPakCleanDownloads();
+	}
+	return $result ?? ['success' => true, 'version' => $ver, 'error' => null, 'selftest' => $detail ?? null];
 }
 
 /** Run <pak>/selftest.sh (or our own minimum when the pak has none). [ok, detail]. */
-function vibesPakSelftest($pakDir) {
+function vibesPakSelftest($pakDir, $ver = null) {
+	if (is_link("$pakDir/manifest.json")) return [false, 'invalid manifest.json'];
+	$m = vibesReadJson("$pakDir/manifest.json");
+	if (!vibesPakCompatible($m)) return [false, 'manifest.json missing or incompatible'];
+	if (!vibesPakVersionSafe($m['version'] ?? null) || ($ver !== null && $m['version'] !== $ver)) return [false, 'manifest.json version does not match the release'];
 	$env = vibesPakEnv($pakDir);
-	$m = vibesReadJson("$pakDir/manifest.json", null);
-	if (!is_array($m)) return [false, 'manifest.json unreadable'];
-	$script = $pakDir . '/' . ($m['selftest'] ?? 'selftest.sh');
+	$name = $m['selftest'] ?? 'selftest.sh';
+	if (!is_string($name) || basename($name) !== $name || is_link("$pakDir/$name")) return [false, 'invalid self-test path'];
+	$script = "$pakDir/$name";
 	if (is_file($script)) {
 		$r = vibesRun(['/bin/bash', $script], $pakDir, $env, 300);
 		$text = trim($r['out'] . ($r['err'] !== '' ? "\n" . $r['err'] : ''));
 		return [$r['ok'], $r['ok'] ? $text : ($text === '' ? "exit {$r['code']}" : substr($text, -600))];
 	}
+	if (isset($m['selftest'])) return [false, 'declared self-test is missing'];
 	// No selftest shipped: the two binaries a build cannot do without.
 	foreach (['dotnet', 'git'] as $b) {
 		$bin = vibesPakBin($b, $pakDir);
@@ -338,14 +385,15 @@ function vibesPakSelftest($pakDir) {
 /** Point buildpak/current at <ver> atomically: symlink to a temp name, rename over current. */
 function vibesPakSwapCurrent($ver) {
 	$dir = vibesPath('buildpak');
-	$tmpLink = "$dir/current.new." . getmypid();
+	$tmpLink = "$dir/.current-" . bin2hex(random_bytes(12));
+	if (!vibesPakVersionSafe($ver) || !@symlink($ver, $tmpLink)) return false;
+	if (@rename($tmpLink, "$dir/current")) return true;
 	@unlink($tmpLink);
-	if (!@symlink($ver, $tmpLink)) return false;
-	return @rename($tmpLink, "$dir/current");
+	return false;
 }
 
 /** Remove every pak but the current one and the one before it (the rollback the design keeps). */
-function vibesPakPrune() {
+function vibesPakPrune($previous = null) {
 	$dir = vibesPath('buildpak');
 	$cur = @readlink("$dir/current");
 	$paks = [];
@@ -356,8 +404,8 @@ function vibesPakPrune() {
 	}
 	unset($paks[$cur]);
 	arsort($paks);
-	$keep = array_slice(array_keys($paks), 0, 1);
-	foreach ($paks as $v => $_) if (!in_array($v, $keep, true)) vibesRmTree("$dir/$v");
+	$keep = is_string($previous) && isset($paks[$previous]) ? $previous : array_key_first($paks);
+	foreach ($paks as $v => $_) if ((string)$v !== (string)$keep) vibesRmTree("$dir/$v");
 }
 
 /** downloads/ holds only in-flight files; the release cache is the one thing kept. */
@@ -365,6 +413,6 @@ function vibesPakCleanDownloads() {
 	$dl = vibesDownloadsDir();
 	foreach (scandir($dl) ?: [] as $e) {
 		if ($e[0] === '.' || $e === 'release-cache.json') continue;
-		if (is_dir("$dl/$e")) vibesRmTree("$dl/$e"); else @unlink("$dl/$e");
+		if (!is_link("$dl/$e") && is_dir("$dl/$e")) vibesRmTree("$dl/$e"); else @unlink("$dl/$e");
 	}
 }

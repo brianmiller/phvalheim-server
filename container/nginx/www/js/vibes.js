@@ -285,7 +285,7 @@ const Vibes = {};
 			kind = 'error'; key = 'state'; text = st.error;
 		} else if (st.installed && st.pak && st.pak.problem) {
 			kind = st.pak.present ? 'error' : 'warn'; key = 'pak:' + st.pak.problem; text = st.pak.problem;
-			action = { label: st.pak.present ? 'Update Build Pak' : 'Re-download Build Pak', run: (btn) => Vibes.jobs.start(btn, 'pakUpdate', {}, 'Updating the Build Pak…') };
+			action = { label: 'Force update Build Pak', run: (btn) => Vibes.jobs.start(btn, 'pakUpdate', { force: true }, 'Updating the Build Pak…') };
 		} else if (st.installed && st.pak && st.pak.available && st.pak.available !== st.pak.version) {
 			kind = 'info'; key = 'avail:' + st.pak.available; text = 'Build Pak ' + st.pak.available + ' is available (you have ' + st.pak.version + ').';
 			action = { label: 'Update', run: (btn) => Vibes.jobs.start(btn, 'pakUpdate', {}, 'Updating the Build Pak…') };
@@ -658,21 +658,69 @@ const Vibes = {};
 (() => {
 	const { $, S, post, toast, fail, setBusy, clearBusy } = Vibes;
 	const watchers = new Map();   // jobId -> {stream, btn, kind, projectId}
-	let pollTimer = null;
+	let pollTimer = null, pakBusy = false;
+
+	function pakControls() {
+		const reason = pakBusy ? 'Build Pak update in progress' : !S.state.installed ? 'Install Hugin’s Vibes first' : '';
+		for (const id of ['vbSetPakUpdate', 'vbSetPakRedownload', 'vbBannerAction']) {
+			$(id).disabled = !!reason;
+			$(id).title = reason;
+		}
+	}
+
+	// Pak jobs belong to the server. Keep their status outside the selected project's job strip.
+	function showPakJob(job, ok, error) {
+		pakBusy = ok === undefined;
+		pakControls();
+		const progress = job.status === 'queued' ? null : job.progress;
+		const pct = Number.isFinite(progress) && progress >= 0 ? Math.min(progress, 100) : null;
+		const phase = job.step || (job.status === 'queued' ? 'Queued…' : 'Updating…');
+		let message;
+		if (pakBusy) message = [phase, job.detail, pct === null ? '' : pct + '%'].filter(Boolean).join(' · ');
+		else if (ok) message = job.updated === false ? 'Already up to date' : 'Complete';
+		else message = 'Failed · ' + (error || 'Unknown error');
+		if (ok && job.pak) message += ' · Build Pak ' + job.pak;
+		$('vbPakBanner').hidden = false;
+		$('vbPakBanner').className = 'vb-banner ' + (ok === false ? 'error' : 'info');
+		$('vbPakClose').hidden = pakBusy;
+		for (const root of [$('vbPakProgress'), $('vbSetPakProgress')]) {
+			root.hidden = false;
+			const status = root.querySelector('[role="status"]');
+			status.className = ok === false ? 'vb-pre vb-danger-text' : '';
+			status.textContent = 'Build Pak update · ' + message;
+			const bar = root.querySelector('.vb-progress'), fill = bar.firstElementChild;
+			bar.hidden = !pakBusy;
+			if (pct === null) bar.removeAttribute('aria-valuenow');
+			else bar.setAttribute('aria-valuenow', pct);
+			fill.classList.toggle('indeterminate', pct === null);
+			fill.style.width = pct === null ? '' : pct + '%';
+		}
+	}
 
 	/** POST an action that answers {jobId}; the button sleeps until the job is over. */
 	async function start(btn, action, params, reason, onDone) {
-		if (btn) setBusy(btn, reason || 'Working…');
+		if (action === 'pakUpdate') {
+			if (pakBusy || !S.state.installed) return null;
+			showPakJob({ step: 'Starting…' });
+		} else if (btn) setBusy(btn, reason || 'Working…');
 		let r;
 		try { r = await post(action, params || {}); }
-		catch (e) { clearBusy(btn); fail(e, labelFor(action) + ' did not start'); return null; }
+		catch (e) {
+			clearBusy(btn);
+			fail(e, labelFor(action) + ' did not start');
+			if (action === 'pakUpdate') {
+				if (e.status === 409) await Vibes.router.refreshState(true);
+				if (![...watchers.values()].some(w => w.job.kind === 'pak-update')) showPakJob({}, false, e.message);
+			}
+			return null;
+		}
 		if (params && S.project && params.id === S.project.id) $('vbPackageFeedback').textContent = labelFor(action) + ' queued · job '+r.jobId;
 		toast('info', labelFor(action) + ' started (job ' + r.jobId + ').');
-		track(r.job || { id: r.jobId, kind: action, project_id: params && params.id }, btn, onDone);
+		track(r.job || { id: r.jobId, kind: action === 'pakUpdate' ? 'pak-update' : action, project_id: params && params.id }, btn, onDone);
 		await Vibes.router.refreshState(true);
 		return r;
 	}
-	function labelFor(a) { return ({ build: 'Build', package: 'Package', publish: 'Publish', unpublish: 'Unpublish', push: 'Push', harvest: 'Harvest', pakUpdate: 'Build Pak update', gc: 'Cleanup', uninstall: 'Removal', install: 'Install' })[a] || a; }
+	function labelFor(a) { return ({ build: 'Build', package: 'Package', publish: 'Publish', unpublish: 'Unpublish', push: 'Push', harvest: 'Harvest', pakUpdate: 'Build Pak update', 'pak-update': 'Build Pak update', gc: 'Cleanup', uninstall: 'Removal', install: 'Install' })[a] || a; }
 
 	/** Follow a job's log until done/error, then release the button and refresh what it touched. */
 	function track(job, btn, onDone) {
@@ -681,32 +729,45 @@ const Vibes = {};
 		w.stream = new Vibes.Stream({ job: job.id }, (ev) => onJobEvent(w, ev), 0);
 		watchers.set(job.id, w);
 		w.onDone = onDone;
-		Vibes.workspace.showJob(job);
+		if (job.kind === 'pak-update') showPakJob(job);
+		else Vibes.workspace.showJob(job);
 	}
 	function onJobEvent(w, ev) {
-		if (ev.type === 'status') { w.job.step = ev.step || w.job.step; w.job.progress = ev.progress; Vibes.workspace.showJob(w.job); w.lastStatus = ev; if (S.project && S.project.id === w.job.project_id) $('vbPackageFeedback').textContent = ev.step + (ev.detail ? ' · '+ev.detail : ''); }
+		if (ev.type === 'status') {
+			w.job.step = ev.step || w.job.step; w.job.progress = ev.progress;
+			w.lastStatus = ev;
+			if (w.job.kind === 'pak-update') return showPakJob(ev);
+			Vibes.workspace.showJob(w.job);
+			if (S.project && S.project.id === w.job.project_id) $('vbPackageFeedback').textContent = ev.step + (ev.detail ? ' · '+ev.detail : '');
+		}
 		else if (ev.type === 'build' && S.project && S.project.id === w.job.project_id) Vibes.buildTab.applyBuildEvent(ev);
 		else if (ev.type === 'error') finish(w, false, ev.error);
-		else if (ev.type === 'done') finish(w, true);
-		else if (ev.type === 'job' && ev.status && !['queued', 'running'].includes(ev.status)) finish(w, ev.status === 'done', (ev.job && ev.job.error) || ('ended as ' + ev.status));
+		else if (ev.type === 'done') finish(w, true, null, ev);
+		else if (ev.type === 'job' && ev.status) {
+			if (!['queued', 'running'].includes(ev.status)) finish(w, ev.status === 'done', (ev.job && ev.job.error) || ('ended as ' + ev.status), ev.job && ev.job.result);
+			else if (w.job.kind === 'pak-update' && ev.job && !w.lastStatus) showPakJob(ev.job);
+		}
 	}
-	async function finish(w, ok, error) {
+	async function finish(w, ok, error, result) {
 		if (!watchers.has(w.job.id)) return;
 		w.stream.close(); watchers.delete(w.job.id);
 		clearBusy(w.btn);
 		if (S.project && S.project.id === w.job.project_id) $('vbPackageFeedback').textContent = labelFor(w.job.kind) + (ok ? ' complete. Downloads and catalogue status are below.' : ' failed: '+(error || 'unknown error'));
 		if (ok) toast('ok', labelFor(w.job.kind) + ' finished' + (w.lastStatus && w.lastStatus.step ? ': ' + w.lastStatus.step : '') + '.');
 		else toast('err', labelFor(w.job.kind) + ' failed: ' + (error || 'unknown error'));
-		Vibes.workspace.showJob(null, w.job);
+		if (w.job.kind === 'pak-update') showPakJob(result || {}, ok, error);
+		else Vibes.workspace.showJob(null, w.job);
 		if (w.onDone) { try { await w.onDone(ok); } catch (e) { console.error(e); } }
 		if (S.project && S.project.id === w.job.project_id) await Vibes.workspace.reload({ keepSession: true });
 		else await Vibes.library.load();
 		await Vibes.router.refreshState(true);
+		if (w.job.kind === 'pak-update') await Vibes.settings.refreshPak();
 	}
 
 	/** Called with the server's open jobs on every state refresh: adopt the ones we are not watching. */
 	function syncOpen(open) {
 		for (const j of open) if (!['install', 'uninstall', 'turn'].includes(j.kind) && !watchers.has(j.id)) track(j, null);
+		pakControls();
 		clearInterval(pollTimer);
 		if (open.length) pollTimer = setInterval(() => Vibes.router.refreshState(true), 5000);
 	}
@@ -714,12 +775,14 @@ const Vibes = {};
 
 	/** Buttons with data-job="kind" on the current project. */
 	function wire() {
+		$('vbPakClose').onclick = () => { $('vbPakBanner').hidden = true; };
 		for (const btn of Vibes.qsa('[data-job]')) {
 			const kind = btn.dataset.job;
 			btn.addEventListener('click', () => {
 				const needsProject = ['build', 'package', 'publish'].includes(kind);
 				if (needsProject && !S.project) return toast('warn', 'Pick a Vibe first.');
 				const params = needsProject ? { id: S.project.id } : {};
+				if (kind === 'pak-update' && btn.id === 'vbSetPakRedownload') params.force = true;
 				if (kind === 'build') params.configuration = $('vbBuildConfig').value;
 				if (kind === 'harvest' && S.settings) { const w = Vibes.qs('[data-setting="libs.source_world"]').value; if (w) params.world = w; }
 				const action = kind === 'pak-update' ? 'pakUpdate' : kind;
@@ -1641,7 +1704,14 @@ const Vibes = {};
 		const root = clear($('vbSetPak')); for (const [k, v, cls] of rows) { root.appendChild(h('span.k', k)); root.appendChild(h('span.v' + (cls ? '.' + cls : ''), String(v))); }
 		$('vbSetPakUpdate').hidden = !(pak.available && pak.available !== pak.version);
 		$('vbSetPakHelp').textContent = pak.problem || '';
-		for (const id of ['vbSetPakUpdate', 'vbSetPakRedownload', 'vbSetReharvest', 'vbSetGc']) { $(id).disabled = !st.installed; $(id).title = st.installed ? '' : 'Install Hugin’s Vibes first'; }
+		for (const id of ['vbSetReharvest', 'vbSetGc']) { $(id).disabled = !st.installed; $(id).title = st.installed ? '' : 'Install Hugin’s Vibes first'; }
+	}
+	async function refreshPak() {
+		if (!S.settings) return;
+		// Only the manifest changed. Binding the settings form would discard unsaved edits.
+		try { S.settings.pak = (await api('settings')).pak; }
+		catch (e) { fail(e, 'Could not refresh the Build Pak details'); }
+		renderPak(); renderDanger();
 	}
 	async function checkPak(btn) {
 		setBusy(btn, 'Checking…');
@@ -1774,7 +1844,7 @@ const Vibes = {};
 		$('vbDzConfirm').addEventListener('input', renderDanger);
 		$('vbDzDelete').onclick = deleteVibes;
 	}
-	Vibes.settings = { open, load, wire, showTab };
+	Vibes.settings = { open, load, wire, showTab, refreshPak };
 })();
 
 /* =====================================================================================

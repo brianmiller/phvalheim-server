@@ -96,18 +96,24 @@ function hvJobStep($pdo, $id, HvEmitter $emit, $step, $progress = -1, $detail = 
 	$emit->emit($ev);
 }
 
-/** Progress only (no step change, no event unless the integer percent moved). */
+/** Suppress duplicate percentages within a step, including indeterminate progress (-1). */
 function hvJobProgress($pdo, $id, HvEmitter $emit, $step, $progress, $detail = '') {
-	static $lastPct = [];
-	$p = (int)$progress;
-	if (($lastPct[$id] ?? -2) === $p) return;
-	$lastPct[$id] = $p;
-	hvJobStep($pdo, $id, $emit, $step, $p, $detail);
+	static $last = [];
+	$state = [$step, (int)$progress];
+	if (($last[$id] ?? null) === $state) return;
+	$last[$id] = $state;
+	hvJobStep($pdo, $id, $emit, $step, $progress, $detail);
+}
+
+/** A concurrent cancellation must win before a done event is emitted. */
+function hvJobMarkDone($pdo, $id, array $result, $step = null) {
+	$s = $pdo->prepare("UPDATE hv_jobs SET status='done', progress=100, step=COALESCE(?, step), finished=NOW(), result=? WHERE id=? AND status='running'");
+	$s->execute([$step, json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), (int)$id]);
+	if ($s->rowCount() !== 1) throw new HvCancelled('cancelled');
 }
 
 function hvJobFinish($pdo, $id, HvEmitter $emit, array $result = []) {
-	$pdo->prepare("UPDATE hv_jobs SET status='done', progress=100, finished=NOW(), result=? WHERE id=? AND status='running'")
-	    ->execute([json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), (int)$id]);
+	hvJobMarkDone($pdo, $id, $result);
 	$emit->emit(['type' => 'done'] + $result);
 }
 

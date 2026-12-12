@@ -336,7 +336,12 @@ function vibesAct_harvest($pdo, $in) {
 	return vibesEnqueueOrFail($pdo, 'harvest', null, null, $args);
 }
 
-function vibesAct_pakUpdate($pdo, $in) { vibesRequireInstalled($pdo); return vibesEnqueueOrFail($pdo, 'pak-update', null, null, []); }
+function vibesAct_pakUpdate($pdo, $in) {
+	vibesRequireInstalled($pdo);
+	if (array_key_exists('force', $in) && !is_bool($in['force'])) throw new VibesHttpError('force must be a JSON boolean.', 400);
+	return vibesEnqueueOrFail($pdo, 'pak-update', null, null, ['force' => $in['force'] ?? false]);
+}
+
 function vibesAct_gc($pdo, $in)        { vibesRequireInstalled($pdo); return vibesEnqueueOrFail($pdo, 'gc', null, null, []); }
 
 function vibesAct_projects($pdo, $in) {
