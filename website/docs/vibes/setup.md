@@ -51,6 +51,19 @@ not a failed sync, and an uninstalled workshop remains quiet.
 
 Vibes data lives beneath `/opt/stateful/vibes/`. Keep the persistent volume when upgrading PhValheim.
 
+### Force update Build Pak (unreleased development builds)
+
+If you suspect damaged tools, open **Vibes Settings → Dev Environment** and
+select **Force update Build Pak**. It downloads and reinstalls the toolchain
+even when the installed version is current. To refresh game references from
+your source world, use **Libraries → Re-harvest** instead.
+
+The Build Pak panel and workshop banner show the current step, plus bytes
+and percentage when the download size is known. After the download reaches
+100%, wait for **Complete**. Vibes verifies, unpacks, tests and activates the
+pak, then compiles a test mod if game references are available. If the update
+fails, Vibes keeps or restores the previous pak and shows the error.
+
 ## Long conversations
 
 The workbench shows token totals and an estimate of context usage. Automatic compaction summarizes earlier context between tool rounds when the configured budget is approached. Put essential project decisions in **Project Notes**, and use a fresh session for a substantially different task.

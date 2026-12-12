@@ -139,17 +139,20 @@ function runJob(PDO $pdo, $id, $echo = false) {
 			case 'scm-sync': $r = vibesScmSync($pdo, $doc, $project, $args, $step); break;
 			case 'publish-hosted': $r = vibesHostedPublish($pdo, $doc, $project, $args, $step); break;
 			case 'push':       $r = jobPush($pdo, $doc, $project, $args, $step); break;
-			case 'pak-update': $r = jobPakUpdate($pdo, $doc, $step, $isCancelled); break;
+			case 'pak-update': $r = jobPakUpdate($pdo, $doc, $args, $step, $isCancelled, $id, $emit); break;
 			case 'gc':         $r = jobGc($pdo, $doc, $step); break;
 			default: throw new RuntimeException("Unknown job kind '{$job['kind']}'.");
 		}
+		if (($r['error'] ?? null) === 'cancelled') throw new HvCancelled('cancelled');
 		if (!is_array($r) || empty($r['success'])) throw new RuntimeException(is_array($r) && isset($r['error']) ? (string)$r['error'] : 'failed');
 		unset($r['success']);
-		hvJobFinish($pdo, $id, $emit, $r);
+		// An activated pak commits its job row and settings together before releasing the backup.
+		if ($job['kind'] !== 'pak-update' || empty($r['updated'])) hvJobFinish($pdo, $id, $emit, $r);
 		hvLog('INFO', "job $id {$job['kind']} done");
 		return true;
 	} catch (HvCancelled $e) {
-		// vibesJobCancel already wrote status/finished/error; a final event closes the stream.
+		// A direct SIGTERM can arrive without an API cancellation.
+		$pdo->prepare("UPDATE hv_jobs SET status='cancelled', finished=NOW(), error='Cancelled by the operator' WHERE id=? AND status='running'")->execute([(int)$id]);
 		$emit->emit(['type' => 'error', 'error' => 'Cancelled by the operator']);
 		hvLog('NOTICE', "job $id {$job['kind']} cancelled");
 		return false;
@@ -320,32 +323,56 @@ function jobPush(PDO $pdo, array $doc, array $project, array $args, $step) {
 	return ['success' => true, 'url' => $r['url'], 'path' => $r['path'], 'created' => $r['created']];
 }
 
-/** Download/verify/selftest/swap a newer pak, smoke build, then prune (the previous pak stays). */
-function jobPakUpdate(PDO $pdo, array $doc, $step, $isCancelled) {
-	$step('Finding a Build Pak', 2);
-	$info = vibesPakReleaseInfo($doc, true);
+function jobPakUpdate(PDO $pdo, array $doc, array $args, $step, $isCancelled, $jobId = null, $emit = null) {
+	$force = ($args['force'] ?? false) === true;
+	$step('Finding a Build Pak', 2, $force ? 'Checking for a fresh download' : '');
+	$info = vibesPakReleaseInfo($doc, true, !$force);
+	if ($isCancelled()) throw new HvCancelled('cancelled');
 	if (!$info['success']) return ['success' => false, 'error' => $info['error']];
 	$cur = vibesPakManifest()['version'] ?? null;
-	if ($info['version'] !== null && $cur !== null && $info['version'] === $cur) { $step('Up to date', 100, "Build Pak $cur"); return ['success' => true, 'pak' => $cur, 'updated' => false]; }
+	if (!$force && $info['version'] !== null && $info['version'] === $cur) {
+		$step('Up to date', 100, "Build Pak $cur");
+		return ['success' => true, 'pak' => $cur, 'updated' => false];
+	}
 	$disk = vibesDiskStatus($info['sizeBytes'] ?? null);
 	if (!$disk['ok']) return ['success' => false, 'error' => sprintf('Not enough free disk: %s free, %s required.', vibesHumanBytes($disk['free']), vibesHumanBytes($disk['required']))];
-	$res = vibesPakInstall($info, $step, $isCancelled);
-	if (!$res['success']) return ['success' => false, 'error' => $res['error']];
-	if (vibesLibsManifest() !== null) {
-		$step('Compiling a test mod', 92, 'with the new pak');
-		$smoke = smokeBuild($doc);
-		if (!$smoke['ok']) {
-			// Roll back to the pak that worked: it was kept for exactly this.
-			if ($cur !== null && is_dir(vibesPath("buildpak/$cur"))) vibesPakSwapCurrent($cur);
-			return ['success' => false, 'error' => "The new Build Pak {$res['version']} failed the smoke build and was rolled back to $cur: {$smoke['error']}"];
+
+	$accept = function ($ver, $previous) use ($pdo, $doc, $cur, $force, $step, $isCancelled, $jobId, $emit) {
+		if (vibesLibsManifest() !== null) {
+			$step('Compiling a test mod', 92, 'with the new pak');
+			$smoke = smokeBuild($doc);
+			if ($isCancelled()) throw new HvCancelled('cancelled');
+			if (!$smoke['ok']) return ['success' => false, 'error' => "Build Pak $ver failed the smoke build: {$smoke['error']}"];
 		}
-	}
-	$pdo->prepare("UPDATE settings SET vibesBuildpakVersion = ?")->execute([$res['version']]);
-	$doc['buildpak']['available'] = null; $doc['buildpak']['last_check'] = date('c');
-	vibesSettingsSave($pdo, $doc);
-	hvEvent($pdo, 'notice', "Hugin's Vibes updated the Build Pak to {$res['version']}" . ($cur ? " (from $cur)" : ''));
-	$step('Updated', 100, "Build Pak {$res['version']}");
-	return ['success' => true, 'pak' => $res['version'], 'previous' => $cur, 'updated' => true];
+		$step('Finishing the Build Pak update', 98, "Build Pak $ver");
+		vibesPakPrune($previous);
+		$doc['buildpak']['available'] = null;
+		$doc['buildpak']['last_check'] = date('c');
+		$result = ['pak' => $ver, 'previous' => $cur, 'updated' => true];
+		if ($force) $result['forced'] = true;
+		$label = $force ? 'Re-downloaded' : 'Updated';
+		$pdo->beginTransaction();
+		try {
+			$pdo->prepare("UPDATE settings SET vibesBuildpakVersion = ?")->execute([$ver]);
+			vibesSettingsSave($pdo, $doc);
+			if ($isCancelled()) throw new HvCancelled('cancelled');
+			if ($jobId !== null) hvJobMarkDone($pdo, $jobId, $result, $label);
+			$pdo->commit();
+		} catch (Throwable $e) {
+			if ($pdo->inTransaction()) $pdo->rollBack();
+			throw $e;
+		}
+		if ($emit !== null) {
+			$emit->emit(['type' => 'status', 'step' => $label, 'progress' => 100, 'detail' => "Build Pak $ver"]);
+			$emit->emit(['type' => 'done'] + $result);
+		}
+		return ['success' => true] + $result;
+	};
+	$res = vibesPakInstall($info, $step, $isCancelled, $force, $accept);
+	if (!$res['success']) return $res;
+	$action = $force ? 're-downloaded' : 'updated';
+	hvEvent($pdo, 'notice', "Hugin's Vibes $action Build Pak {$res['pak']}" . ($cur ? " (from $cur)" : ''));
+	return $res;
 }
 
 /** bin/obj of every project, in-flight downloads, build logs beyond the last 20, transcripts past their retention. */

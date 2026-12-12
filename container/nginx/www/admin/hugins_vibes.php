@@ -75,6 +75,14 @@ $themeV = @filemtime('/opt/stateless/nginx/www/css/phvalheimStyles.css') ?: time
 		<button type="button" class="vb-banner-close" id="vbBannerClose" title="Dismiss">&times;</button>
 	</div>
 
+	<div class="vb-banner info" id="vbPakBanner" hidden>
+		<div class="vb-banner-text" id="vbPakProgress">
+			<div role="status" aria-atomic="true"></div>
+			<div class="vb-progress" role="progressbar" aria-label="Build Pak update"><div class="vb-progress-fill"></div></div>
+		</div>
+		<button type="button" class="vb-banner-close" id="vbPakClose" aria-label="Dismiss Build Pak result" hidden>&times;</button>
+	</div>
+
 	<!-- ============================== Main ============================== -->
 	<main class="vb-main" id="vbMain">
 		<aside class="vb-library" id="vbLibrary" aria-label="Library">
@@ -400,9 +408,14 @@ $themeV = @filemtime('/opt/stateless/nginx/www/css/phvalheimStyles.css') ?: time
 							<div class="vb-row-actions">
 								<button type="button" class="vb-btn vb-btn-ghost vb-btn-sm" id="vbSetPakCheck">Check for updates</button>
 								<button type="button" class="vb-btn vb-btn-accent vb-btn-sm" id="vbSetPakUpdate" data-job="pak-update" hidden>Update</button>
-								<button type="button" class="vb-btn vb-btn-ghost vb-btn-sm" id="vbSetPakRedownload" data-job="pak-update">Re-download</button>
+								<button type="button" class="vb-btn vb-btn-ghost vb-btn-sm" id="vbSetPakRedownload" data-job="pak-update" aria-describedby="vbPakForceHelp" disabled>Force update Build Pak</button>
 							</div>
+							<p class="vb-help" id="vbPakForceHelp">Force update downloads and reinstalls the Build Pak even if the installed version is current.</p>
 							<p class="vb-help" id="vbSetPakHelp"></p>
+							<div class="vb-dz-progress" id="vbSetPakProgress" hidden>
+								<div role="status" aria-atomic="true"></div>
+								<div class="vb-progress" role="progressbar" aria-label="Build Pak update"><div class="vb-progress-fill"></div></div>
+							</div>
 						</div>
 						<label class="vb-field">Configuration <select class="vb-input" data-setting="defaults.configuration"><option>Release</option><option>Debug</option></select></label>
 						<label class="vb-field">dotnet verbosity <select class="vb-input" data-setting="advanced.dotnet_verbosity"><option>quiet</option><option>minimal</option><option>normal</option><option>detailed</option></select></label>
