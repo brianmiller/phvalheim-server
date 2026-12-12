@@ -121,6 +121,14 @@ echo "=== expecting image version $EXPECT_VER (read from Dockerfile) ==="
 # reinstate the hazard.
 VERIFY_SH=/tmp/phvalheim-rc-verify.sh
 cat > "$VERIFY_SH" <<'PHVVERIFYEOF'
+  # Hugin mod config: the thirteenth action must require confirmation.
+  hmcConfirm=$(grep -A1 "^ *.set_mod_config. *=> \[" /opt/stateless/nginx/www/includes/aiactions.php | grep -c "^ *.tier. *=> .confirm.,")
+  hmcApply=$(grep -c "^function aiModConfigApply(" /opt/stateless/nginx/www/includes/aimodconfig.php)
+  hmcRun=$(grep -A1 "^ *require_once __DIR__ \. ./aimodconfig\.php.;" /opt/stateless/nginx/www/includes/aiactions.php | grep -c "^ *return aiModConfigApply(")
+  hmcList=$(grep -A2 "^ *case .list_mod_configs.:" /opt/stateless/nginx/www/includes/aicontext.php | grep -A1 "^ *require_once __DIR__ \. ./aimodconfig\.php.;" | grep -c "^ *return aiModConfigList(")
+  hmcRead=$(grep -A2 "^ *case .read_mod_config.:" /opt/stateless/nginx/www/includes/aicontext.php | grep -A1 "^ *require_once __DIR__ \. ./aimodconfig\.php.;" | grep -c "^ *return aiModConfigRead(")
+  echo "Hugin mod config: confirm=$hmcConfirm apply=$hmcApply run=$hmcRun list=$hmcList read=$hmcRead (want 1 each)"
+
   # 2.63 issue #161: execute the shipped reference policy, without touching world data.
   v63harvestReferences=0
   if php <<'PHV263PHP'
@@ -1014,7 +1022,7 @@ PHV263PHP
   kn=$(grep -c "ai_capability" /opt/stateless/engine/tools/pushAnalytics.sh)
   ko=$(grep -c "aiCapabilityCard" /opt/stateless/nginx/www/includes/aiactions.php)
   kp=$(grep -c "aiShowCapabilities" /opt/stateless/nginx/www/admin/index.php)
-  echo "actions=$ka (want 12)  schema: proposals=$kb usage=$kc capability=$kd"
+  echo "actions=$ka (want 13)  schema: proposals=$kb usage=$kc capability=$kd"
   echo "card: render=$ke css=$kf endpoint=$kg  token-leaked-to-model=$kh (want 0)"
   echo "degrade: no_tools=$ki notice=$kj playbooks=$kk utf8carry=$kl"
   echo "telemetry: tools_used=$km capability=$kn  capcard: php=$ko js=$kp"
@@ -4338,7 +4346,7 @@ PHV263PHP
     && [ "$jd" = "1" ] && [ "$je" = "1" ] && [ "$jf" -gt 0 ] && [ "$jg" -gt 0 ] && [ "$jh" = "0" ] && [ "$ji" = "0" ] && [ "$jj" -gt 0 ] && [ "$jk" = "1" ] \
     && [ "$jl" -gt 0 ] && [ "$jm" -gt 0 ] && [ "$jn" -gt 0 ] && [ "$jo" = "1" ] && [ "$ix" = "1" ] && [ "$iy" -gt 0 ] && [ "$iz" -gt 0 ] && [ "$ih" = "1" ] && [ "$ip" = "1" ] && [ "$iq" -gt 0 ] && [ "$ir" = "0" ] && [ "$ii" -gt 0 ] && [ "$ij" -gt 0 ] && [ "$ik" -gt 0 ] && [ "$il" -gt 0 ] && [ "$im" -gt 0 ] && [ "$in_" -gt 0 ] && [ "$io" -gt 0 ] \
     && [ "$ib" = "1" ] && [ "$ic" = "1" ] && [ "$id" = "1" ] && [ "$ie" = "1" ] && [ "$if_" -gt 0 ] && [ "$ig" = "0" ] \
-    && [ "$ka" = "12" ] && [ "$kb" -gt 0 ] && [ "$kc" -gt 0 ] && [ "$kd" -gt 0 ] \
+    && [ "$ka" = "13" ] && [ "$kb" -gt 0 ] && [ "$kc" -gt 0 ] && [ "$kd" -gt 0 ] \
     && [ "$ke" -gt 0 ] && [ "$kf" -gt 0 ] && [ "$kg" -gt 0 ] && [ "$kh" = "0" ] \
     && [ "$ki" -gt 0 ] && [ "$kj" -gt 0 ] && [ "$kk" -gt 0 ] && [ "$kl" -gt 0 ] \
     && [ "$km" -gt 0 ] && [ "$kn" -gt 0 ] && [ "$ko" -gt 0 ] && [ "$kp" -gt 0 ] \
@@ -4611,6 +4619,7 @@ PHV263PHP
     && [ "$v62flatpakRecommended" = "1" ] && [ "$v62flatpakPanel" = "1" ] && [ "$v62entryAssets" = "1" ] && [ "$v62entryCard" = "1" ] && [ "$v62entryLegacy" = "1" ] && [ "$v62entryPages" = "2" ] \
     && [ "$v62loginSetting" = "1" ] && [ "$v62loginSelector" = "1" ] && [ "$v62loginDefault" = "1" ] && [ "$v62joinOverview" = "1" ] && [ "$v62playersOverview" = "1" ] \
     && [ "$v63harvestReferences" = "1" ] \
+    && [ "$hmcConfirm" = "1" ] && [ "$hmcApply" = "1" ] && [ "$hmcRun" = "1" ] && [ "$hmcList" = "1" ] && [ "$hmcRead" = "1" ] \
     && echo "IMAGE VERIFY OK" || { echo "IMAGE VERIFY FAILED"; nameTheFailures; }
 PHVVERIFYEOF
 
