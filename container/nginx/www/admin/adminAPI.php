@@ -505,6 +505,15 @@ switch($action) {
         aiDiagnosticsJson($pdo, $_GET['world'] ?? '');
         break;
 
+    case 'aiHistory':
+        header('Cache-Control: no-store');
+        if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+            aiHistoryJson();
+        } else {
+            echo json_encode(['success' => false, 'error' => 'GET required']);
+        }
+        break;
+
     case 'aiHelper':
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             aiHelperJson($pdo, json_decode(file_get_contents('php://input'), true) ?: []);
@@ -2493,6 +2502,40 @@ function aiDiagnosticsJson($pdo, $world = '') {
     echo json_encode(['success' => true, 'findings' => aiDiagnose($pdo, $world)]);
 }
 
+function aiHistoryJson() {
+    require_once __DIR__ . '/../includes/aihistory.php';
+    $cursor = static function ($key): ?int {
+        $value = $_GET[$key] ?? '0';
+        $offset = (int)$value;
+        if ($offset < 0 || (string)$offset !== $value) {
+            throw new InvalidArgumentException('Invalid history cursor.');
+        }
+        return $offset === 0 ? null : $offset;
+    };
+
+    try {
+        aiHistoryInit();
+        $page = AiHistory::page($_GET['chat_id'] ?? null, $cursor('offset'));
+        $list = AiHistory::chats($cursor('list_offset'));
+        $turns = [];
+        foreach (array_chunk($page['messages'], 2) as [$user, $assistant]) {
+            $turns[] = ['user' => $user['content'], 'assistant' => $assistant['content']];
+        }
+        echo json_encode([
+            'success'          => true,
+            'chats'            => array_map(fn($chat) => ['id' => $chat['id'], 'title' => $chat['title']], $list['chats']),
+            'more_chats'       => $list['next'] !== null,
+            'next_list_offset' => $list['next'],
+            'chat_id'          => $page['id'],
+            'turns'            => $turns,
+            'more'             => $page['next'] !== null,
+            'next_offset'      => $page['next'],
+        ], JSON_THROW_ON_ERROR);
+    } catch (Throwable $e) {
+        echo json_encode(['success' => false, 'error' => 'Could not load Hugin chat history.']);
+    }
+}
+
 /**
  * Non-streaming chat.
  *
@@ -2537,7 +2580,7 @@ function aiHelperJson($pdo, $input) {
     $provider['_onRuntime']=function($e) use (&$summary) {if ($e['type']==='memory') $summary=$e['summary'];};
     $res = aiConverse($pdo, $provider, $messages, (string)($input['world'] ?? ''));
 
-    echo json_encode([
+    $response = [
         'success' => $res['success'],
         'reply'   => $res['content'] ?? '',
         'summary' => $summary,
@@ -2545,7 +2588,20 @@ function aiHelperJson($pdo, $input) {
         'trace'   => $res['trace'] ?? [],
         'usage'   => $res['usage'] ?? null,
         'model'   => $res['model'] ?? $provider['model'],
-    ]);
+        'proposals' => $res['proposals'] ?? (function_exists('aiProposalsCollect') ? aiProposalsCollect() : []),
+    ];
+    if ($res['success']) {
+        require_once __DIR__ . '/../includes/aihistory.php';
+        $chatId = $input['chat_id'] ?? null;
+        try {
+            aiHistoryInit();
+            $response['chat_id'] = AiHistory::append($chatId, $message, $response['reply']);
+        } catch (Throwable $e) {
+            $response['chat_id'] = null;
+            $response['history_error'] = 'Hugin chat history is unavailable.';
+        }
+    }
+    echo json_encode($response, JSON_INVALID_UTF8_SUBSTITUTE);
 }
 
 /**
