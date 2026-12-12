@@ -36,6 +36,28 @@ the live capability list, and works with no provider configured.
 If your model cannot call tools — some smaller self-hosted models cannot — Hugin answers anyway
 and tells you it could not inspect anything and cannot make changes.
 
+**Mod troubleshooting (unreleased development feature)**
+
+> “Check the latest startup log for Meadows and quote the mod error. Compare the mod’s
+> typed BepInEx settings on disk with saved overrides. Which overrides are pending a restart?
+> If the evidence points to a setting, propose one supported change.”
+
+Use your modded world’s exact name. Hugin compares saved overrides with the last world start
+but cannot tell what the running mod loaded. Your configured provider can receive log excerpts
+and configuration details.
+
+Hugin can propose one change to an unambiguous, unlocked setting in an active `.cfg` file.
+Only supported booleans, numbers and declared choices qualify. Sensitive or redacted values
+are off limits.
+
+The server validates the change and builds a card showing the file, section, key, old and
+new values and who receives the change. **Dismiss** leaves settings unchanged. **Apply**
+saves one override. If the setting or delivery rules have changed, the server refuses the
+stale proposal. Ask Hugin to read the setting again.
+
+Server changes load at the next world start. Restart a running world separately. For client
+changes, use **Apply to players** so players receive them on their next launch.
+
 ## Provider limits
 
 In **Hugin Setup**, edit a provider and open **Limits**. These controls apply to both Hugin

@@ -360,6 +360,23 @@ function aiActionCatalogue() {
             },
         ],
 
+        'set_mod_config' => [
+            'tier'  => 'confirm',
+            'world' => true,
+            'desc'  => 'Save one mod setting override for a modded world. Use list_mod_configs and read_mod_config to identify one unredacted setting. Restarting the world and applying changes to players are separate steps.',
+            'props' => [
+                'file'    => $str('Exact .cfg filename from read_mod_config.'),
+                'section' => $str('Exact section, including an empty string for an unsectioned setting.'),
+                'key'     => $str('Exact setting key from read_mod_config.'),
+                'value'   => $str('New value as a string matching the setting type, range and allowed choices.'),
+            ],
+            'summary' => function ($p) { return $p['summary']; },
+            'run'   => function ($pdo, $p) {
+                require_once __DIR__ . '/aimodconfig.php';
+                return aiModConfigApply($pdo, $p);
+            },
+        ],
+
         'set_server_settings' => [
             'tier'  => 'confirm',
             'world' => false,
@@ -399,6 +416,7 @@ function aiActionToolDefinitions() {
             $req[] = 'world';
         }
         if ($name === 'set_world_access') $req[] = 'list';
+        if ($name === 'set_mod_config') $req = array_keys($props);
 
         $desc = $a['desc'];
         if ($a['tier'] === 'confirm') {
@@ -435,6 +453,13 @@ function aiActionValidate($pdo, $name, $args) {
     if (!isset($cat[$name])) return ['error' => "Unknown action '$name'."];
     $a = $cat[$name];
     $p = ['action' => $name];
+
+    // The config planner checks the exact world itself and returns only safe setting data.
+    if ($name === 'set_mod_config') {
+        require_once __DIR__ . '/aimodconfig.php';
+        $plan = aiModConfigPlan($pdo, $args);
+        return isset($plan['error']) ? $plan : $p + $plan;
+    }
 
     if (!empty($a['world'])) {
         $world = trim((string)($args['world'] ?? ''));
@@ -851,8 +876,12 @@ function aiActionApply($pdo, $token, $typedName = '') {
         return ['success' => false, 'error' => 'That change is already being applied.'];
     }
 
-    $p     = json_decode($row['params_json'], true) ?: [];
+    $p     = json_decode($row['params_json'] ?? '', true) ?: [];
     $fresh = aiActionValidate($pdo, $row['action'], aiActionArgsFromPlan($row['action'], $p));
+    if ($row['action'] === 'set_mod_config' && !isset($fresh['error'])
+        && ($fresh !== $p || $fresh['world'] !== $row['world'] || $fresh['summary'] !== $row['summary'])) {
+        $fresh = ['error' => 'The mod setting proposal no longer matches the confirmation. Propose the change again.'];
+    }
     if (isset($fresh['error'])) {
         $pdo->prepare("UPDATE ai_proposals SET status='failed', result=? WHERE id=?")
             ->execute([$fresh['error'], $row['id']]);
@@ -929,6 +958,13 @@ function aiActionArgsFromPlan($action, $p) {
         case 'set_world_mods':
             $args['mod_ids'] = array_column($p['mods'] ?? [], 'id');
             break;
+        case 'set_mod_config':
+            // Never let a damaged proposal revalidate as a new, unfingerprinted request.
+            if (!is_array($p['input'] ?? null) || !is_string($p['fingerprint'] ?? null)
+                || $p['fingerprint'] === '' || ($p['input']['fingerprint'] ?? null) !== $p['fingerprint']) {
+                return [];
+            }
+            return $p['input'];
         case 'set_server_settings':
             foreach (($p['changes'] ?? []) as $k => $v) $args[$k] = $v['to'];
             break;
@@ -980,9 +1016,10 @@ function aiCapabilityCard($pdo) {
     $m .= "Right now this server has **$tot world" . ($tot === 1 ? '' : 's') . "**"
         . ($tot ? " — $run running, " . ($tot - $run) . " stopped" : '') . ".\n\n";
 
-    $m .= "**I can look at anything**, without asking:\n\n";
+    $m .= "**I can check these without asking for confirmation**\n\n";
     $m .= "- Every world's configuration, mods, access lists, ports and backups\n";
-    $m .= "- Any log — I can search the whole file, or read just the current boot\n";
+    $m .= "- Accessible mod settings, saved overrides, values on disk and pending restarts\n";
+    $m .= "- Server and world logs — I can search the whole file or read just the current boot\n";
     $m .= "- Host health: CPU, memory, disk, and every supervised process\n";
     $m .= "- A deterministic fault scan that finds problems without guessing\n\n";
 
@@ -1020,9 +1057,21 @@ function aiCapabilityCard($pdo) {
     // Use a world this operator actually has. A generic placeholder invites them to type it
     // literally, and then Hugin's first act is to tell them no such world exists.
     $eg = $rows ? $rows[0]['name'] : 'your world';
+    $modWorld = 'my modded world';
+    foreach ($rows as $r) {
+        if (empty($r['vanilla'])) { $modWorld = $r['name']; break; }
+    }
 
     $m .= "### Good things to ask me\n\n";
     $m .= "- *\"Why won't $eg start?\"* — I read the log from the current boot and tell you the cause\n";
+    if (in_array('search_log', $read, true)) {
+        $m .= "- *\"Find the first plugin error in the log for $modWorld.\"* — `search_log`\n";
+    }
+    if (in_array('list_mod_configs', $read, true) && in_array('read_mod_config', $read, true)) {
+        $m .= "- *\"Which mod settings can I inspect on $modWorld?\"* — `list_mod_configs`\n";
+        $m .= "- *\"Compare that setting on disk with its saved override. Does it need a restart?\"* — `read_mod_config`\n";
+        $m .= "- *\"Propose a fix for that setting and show me who it affects.\"* — I wait for you to click Apply\n";
+    }
     $m .= "- *\"Is anything wrong with this server?\"* — full scan, most urgent first\n";
     $m .= "- *\"Who can join each world?\"* — and whether that matches how it is configured\n";
     $m .= "- *\"Stop $eg and rebuild it\"* — I will set it out and wait for your go-ahead\n";
