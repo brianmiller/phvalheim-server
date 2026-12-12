@@ -90,7 +90,7 @@ def prepare(page, container, admin):
     require(not state['installed'] and not state['pak']['present'] and not state['libs']['present']
             and not state['ai'].get('id') and not state['worldsWithServerFiles']
             and not state['projectCount'] and not state['jobs'],
-            'requires a fresh fixture without games, libraries or projects')
+            'requires a fresh fixture without games, libraries, providers or projects')
     docker('exec', container, 'sh', '-ec',
            'supervisorctl stop phvalheim || supervisorctl status phvalheim | grep -q STOPPED')
     sql(container, 'UPDATE settings SET vibesInstalled=1, vibesNoticeShown=1')
@@ -100,15 +100,6 @@ def prepare(page, container, admin):
         'advanced': {'allow_prerelease_pak': False}}})
     pak = saved['settings']['buildpak']
     require(pak['repo'] == REPO and not pak['override_url'], 'unexpected Build Pak source')
-    try:
-        info = page.request.get(admin + '/vibesAPI.php?action=pakInfo', timeout=60000).json()
-    except (PlaywrightTimeout, ValueError):
-        raise SystemExit('FAIL: GitHub release lookup unavailable. Check fixture network access.') from None
-    require(info.get('success'), 'GitHub Build Pak lookup failed. Check outbound network and release availability.')
-    require(info['url'].startswith(f'https://github.com/{REPO}/releases/download/')
-            and info['sha256Url'] and not info['prerelease'], 'expected a stable GitHub release with checksum')
-    version = info['version']
-    require(re.fullmatch(r'[A-Za-z0-9._+-]+', version), 'invalid release version')
     job_id = api(page, admin, 'pakUpdate', {})['jobId']
     deadline = time.monotonic() + JOB_TIMEOUT
     while time.monotonic() < deadline:
@@ -120,6 +111,8 @@ def prepare(page, container, admin):
         raise SystemExit('FAIL: initial Build Pak job timed out. Check GitHub release asset access.')
     if job['status'] != 'done':
         failed_job(job)
+    version = job['result']['pak']
+    require(re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,31}', version), 'invalid release version')
     check_job(container, job_id, version, False)
     print(f'GitHub Build Pak {version} normal job {job_id} done', flush=True)
     return version
@@ -181,7 +174,9 @@ def exercise(page, admin, version):
             return {text, pct, width: bar.firstElementChild.style.width};
     }""", timeout=150000).json_value()
     if sample.get('ended'):
-        failed_job(api(page, admin, f'job&id={job_id}')['job'])
+        job = api(page, admin, f'job&id={job_id}')['job']
+        require(job['status'] != 'done', 'force finished without visible intermediate download progress')
+        failed_job(job)
     pct = sample['pct']
     frames = [e for url, events in streams.values() if url == stream_url for e in events]
     require(sample['width'] == f'{pct}%' and sample['text'].endswith(f'{pct}%')
@@ -206,7 +201,19 @@ def exercise(page, admin, version):
     expect(progress.get_by_role('progressbar')).to_be_hidden()
     expect(force).to_be_enabled()
     expect(page.locator('#vbSetPakUpdate')).to_be_enabled()
-    expect(page.locator('#vbSetPakCheck')).to_be_enabled()
+    check = page.locator('#vbSetPakCheck')
+    try:
+        with page.expect_response(admin + '/vibesAPI.php?action=pakInfo&force=1', timeout=60000) as lookup:
+            check.click(timeout=5000)
+        info = lookup.value.json()
+    except (PlaywrightTimeout, ValueError):
+        raise SystemExit('FAIL: Check for updates did not return GitHub release data. Check network access.') from None
+    require(info.get('success'), 'GitHub Build Pak lookup failed. Check outbound network and rate limits.')
+    require(info['url'].startswith(f'https://github.com/{REPO}/releases/download/')
+            and info['sha256Url'] and not info['prerelease'] and info['version'] == version,
+            'expected the current stable GitHub release with checksum')
+    expect(check).to_be_enabled()
+    expect(force).to_be_enabled()
     page.locator('#vbSettings [data-close]').first.click()
     expect(banner.get_by_role('status')).to_have_text(success)
     expect(banner.get_by_role('progressbar')).to_be_hidden()
@@ -221,6 +228,11 @@ def exercise(page, admin, version):
     return job_id
 
 
+def current_identity(container, version):
+    require(docker('exec', container, 'readlink', CURRENT) == version, 'unexpected current Build Pak target')
+    return docker('exec', container, 'stat', '-Lc', '%d:%i', CURRENT)
+
+
 def main():
     container, admin = fixture()
     with sync_playwright() as pw:
@@ -229,10 +241,10 @@ def main():
         errors = []
         page.on('pageerror', lambda error: errors.append(error.name))
         version = prepare(page, container, admin)
-        before = docker('exec', container, 'stat', '-Lc', '%d:%i', CURRENT)
+        before = current_identity(container, version)
         job_id = exercise(page, admin, version)
         check_job(container, job_id, version, True)
-        after = docker('exec', container, 'stat', '-Lc', '%d:%i', CURRENT)
+        after = current_identity(container, version)
         require(before != after, 'current Build Pak directory was reused')
         state = api(page, admin, 'state')
         require(state['installed'] and state['pakReady'] and state['pak']['version'] == version
