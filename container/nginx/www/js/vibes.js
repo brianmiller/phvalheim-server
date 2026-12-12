@@ -229,8 +229,15 @@ const Vibes = {};
 
 	async function refreshState(quiet) {
 		// reconcile() runs here and not in applyState(): it must only ever see a FRESH answer.
-		try { S.state = (await api('state')); if (Vibes.library) Vibes.library.syncJobs(S.state.jobs); applyState(); if (Vibes.vibeTab) Vibes.vibeTab.reconcile(S.state); }
-		catch (e) { if (!quiet) fail(e, 'Could not read the state'); }
+		const read = Vibes.library.beginRead();
+		try {
+			const state = await api('state');
+			if (!Vibes.library.acceptState(state, read)) return S.state;
+			S.state = state;
+			Vibes.library.syncJobs(S.state.jobs);
+			applyState();
+			Vibes.vibeTab.reconcile(S.state);
+		} catch (e) { if (!quiet) fail(e, 'Could not read the state'); }
 		return S.state;
 	}
 
@@ -477,9 +484,38 @@ const Vibes = {};
 (() => {
 	const { $, h, clear, fmtBytes, fmtAgo, S, api, toast, fail, openModal } = Vibes;
 
+	// List, detail and state requests overlap. Order their results by request start:
+	// a version can go down, and a state poll knows jobs but says nothing about versions.
+	let sequence = 0, listRead = 0, stateRead = 0;
+	const projectReads = new WeakMap();
+	function beginRead() { return ++sequence; }
+	function acceptState(state, read) {
+		if (read < listRead || read < stateRead) return false;
+		// A newer detail reply supersedes the poll only for its own project.
+		for (const p of S.projects) {
+			if (projectReads.get(p) > read) {
+				state.jobs = (state.jobs || []).filter(j => j.project_id !== p.id);
+				if (p.openJob) state.jobs.push(p.openJob);
+			}
+		}
+		stateRead = read;
+		return true;
+	}
+
 	async function load() {
-		try { S.projects = (await api('projects')).projects || []; }
-		catch (e) { S.projects = []; if (S.state && S.state.installed) fail(e, 'Could not list the Vibes'); }
+		const read = beginRead();
+		let projects;
+		try { projects = (await api('projects')).projects || []; }
+		catch (e) { if (read > listRead && S.state && S.state.installed) fail(e, 'Could not list the Vibes'); return; }
+		if (read < listRead) return;
+		listRead = read;
+		const current = new Map(S.projects.map(p => [p.id, p]));
+		S.projects = projects.map(p => {
+			const prior = current.get(p.id);
+			if (projectReads.get(prior) > read) return prior;
+			if (stateRead > read) p.openJob = (S.state.jobs || []).find(j => j.project_id === p.id) || null;
+			return p;
+		});
 		render();
 	}
 
@@ -508,13 +544,28 @@ const Vibes = {};
 				p.openJob ? h('span', { title: p.openJob.step || '' }, p.openJob.kind + '…') : h('span', fmtAgo(p.updated))));
 		return el;
 	}
-	/**
-	 * A card's ring and "turn…" come from p.openJob, and the project list is only fetched now and
-	 * then: at the start of a turn, for one. Nothing fetched it again when the turn ended, so the
-	 * card went on spinning until some other job finished or the page was reloaded. The open jobs
-	 * are known from two fresher places -- the project answer and every state poll -- and both
-	 * now correct the cards. Returns true when a card changed.
-	 */
+	// Preserve list-only fields such as lastSession and keep workspace data off the cards.
+	function copyFields(target, source) {
+		let changed = false;
+		for (const key of ['version', 'status', 'updated', 'size', 'worlds', 'last_build_ok', 'last_build_at']) {
+			if (key in source && target[key] !== source[key]) {
+				target[key] = source[key];
+				changed = true;
+			}
+		}
+		return changed;
+	}
+	function syncProject(project, read) {
+		const card = S.projects.find(p => p.id === project.id);
+		if (!card) return false;
+		projectReads.set(card, read);
+		if (read < stateRead || read < listRead) project.openJob = card.openJob;
+		if (read < listRead) {
+			copyFields(project, card);
+			return false;
+		}
+		return copyFields(card, project);
+	}
 	function setJob(projectId, job) {
 		const p = (S.projects || []).find(x => x.id === projectId);
 		if (!p) return false;
@@ -524,8 +575,14 @@ const Vibes = {};
 		return true;
 	}
 	function syncJobs(jobs) {
-		let changed = false;
-		for (const p of S.projects || []) changed = setJob(p.id, (jobs || []).find(j => j.project_id === p.id) || null) || changed;
+		let changed = false, finished = false;
+		for (const p of S.projects) {
+			const job = (jobs || []).find(j => j.project_id === p.id) || null;
+			if (p.openJob && p.openJob.id !== job?.id) finished = true;
+			changed = setJob(p.id, job) || changed;
+		}
+		// A background turn has no session stream. Refresh once for the whole batch.
+		if (finished) Vibes.library.load();
 		return changed;
 	}
 	function ring(job) {
@@ -544,7 +601,7 @@ const Vibes = {};
 		const lib = $('vbLibrary'), open = force === undefined ? !lib.classList.contains('open') : force;
 		lib.classList.toggle('open', open); $('vbLibraryScrim').hidden = !open;
 	}
-	Vibes.library = { load, render, wire, toggleDrawer, setJob, syncJobs };
+	Vibes.library = { load, render, wire, toggleDrawer, beginRead, acceptState, syncProject, setJob, syncJobs };
 })();
 
 /* =====================================================================================
@@ -642,9 +699,9 @@ const Vibes = {};
 		else toast('err', labelFor(w.job.kind) + ' failed: ' + (error || 'unknown error'));
 		Vibes.workspace.showJob(null, w.job);
 		if (w.onDone) { try { await w.onDone(ok); } catch (e) { console.error(e); } }
-		await Vibes.router.refreshState(true);
-		await Vibes.library.load();
 		if (S.project && S.project.id === w.job.project_id) await Vibes.workspace.reload({ keepSession: true });
+		else await Vibes.library.load();
+		await Vibes.router.refreshState(true);
 	}
 
 	/** Called with the server's open jobs on every state refresh: adopt the ones we are not watching. */
@@ -680,7 +737,7 @@ const Vibes = {};
    ===================================================================================== */
 (() => {
 	const { $, h, clear, fmtBytes, fmtAgo, S, api, post, toast, fail, huginNode } = Vibes;
-	let notesDirty = false;
+	let notesDirty = false, reloadGen = 0;
 
 	/** The card that stands in for the workspace in states 4, 5, "not installed" and "nothing picked". */
 	function renderEmptyState() {
@@ -721,7 +778,7 @@ const Vibes = {};
 		S.project = { id, loading: true }; S.session = null;
 		Vibes.library.render(); Vibes.library.toggleDrawer(false);
 		await reload();
-		Vibes.tabs.show('vibe');
+		if (S.project?.id === id) Vibes.tabs.show('vibe');
 	}
 	/**
 	 * Re-read the project and redraw around it. keepSession: the caller knows the conversation
@@ -732,8 +789,18 @@ const Vibes = {};
 	 */
 	async function reload(opts) {
 		if (!S.project) return;
-		try { S.project = (await api('project', { id: S.project.id })).project; }
-		catch (e) { fail(e, 'Could not open the Vibe'); S.project = null; renderEmptyState(); Vibes.library.render(); return; }
+		const selected = S.project, gen = ++reloadGen, read = Vibes.library.beginRead();
+		let project;
+		try { project = (await api('project', { id: selected.id })).project; }
+		catch (e) {
+			if (gen !== reloadGen || S.project !== selected) return;
+			fail(e, 'Could not open the Vibe');
+			if (selected.loading) { S.project = null; renderEmptyState(); Vibes.library.render(); }
+			return;
+		}
+		if (gen !== reloadGen || S.project !== selected || project.id !== selected.id) return;
+		S.project = project;
+		const changed = Vibes.library.syncProject(project, read);
 		renderHead(); renderContext(); renderEmptyState();
 		Vibes.codeTab.render(); Vibes.buildTab.render(); Vibes.packageTab.render(); Vibes.historyTab.render();
 		const sessions = S.project.sessions || [];
@@ -744,9 +811,10 @@ const Vibes = {};
 		// every turn long enough for one poll to have seen it. So correct the poll's copy for
 		// this project (openFor() reads it) and lock from the fresh answer only.
 		if (S.state) S.state.jobs = (S.state.jobs || []).filter(j => j.project_id !== S.project.id).concat(S.project.openJob ? [S.project.openJob] : []);
-		if (Vibes.library.setJob(S.project.id, S.project.openJob || null)) Vibes.library.render();
+		if (Vibes.library.setJob(S.project.id, S.project.openJob || null) || changed) Vibes.library.render();
 		if (opts && opts.keepSession && keep && Vibes.vibeTab.isAttached(keep.id)) { S.session = keep; renderSessions(); }
 		else await Vibes.vibeTab.openSession(keep || sessions[0] || null);
+		if (gen !== reloadGen || S.project !== project) return;
 		// openSession() has already locked for a turn the transcript says is running.
 		if (!Vibes.vibeTab.isRunning()) showJob(S.project.openJob || null);
 		Vibes.emit();
@@ -863,7 +931,7 @@ const Vibes = {};
 		return v === undefined ? '' : String(v).replace(/\s+/g, ' ').slice(0, 80);
 	}
 
-	function detach() { if (stream) stream.close(); stream = null; running = false; cur = null; chips.clear(); setHugin('idle'); }
+	function detach() { ++openGen; if (stream) stream.close(); stream = null; running = false; cur = null; chips.clear(); setHugin('idle'); }
 
 	/**
 	 * Load a session into the pane. Two things here were visible to the operator (2.62):
@@ -875,11 +943,11 @@ const Vibes = {};
 	 */
 	let openGen = 0;
 	async function openSession(s) {
-		const gen = ++openGen;
 		const preserveScroll = !!(s && S.session && s.id === S.session.id && !follow);
 		const priorTop = $('vbTranscript').scrollTop;
 		if (scrollFrame) { cancelAnimationFrame(scrollFrame); scrollFrame = null; }
 		detach();
+		const gen = openGen;
 		S.session = s;
 		$('vbUsage').textContent = s ? Number(s.tokens_in || 0).toLocaleString() + ' in · ' + Number(s.tokens_out || 0).toLocaleString() + ' out · session' : ''; delete $('vbUsage').dataset.context; delete $('vbUsage').dataset.usage;
 		follow = !preserveScroll; $('vbJumpLatest').hidden = !preserveScroll;
