@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 # requires: manual
-"""Ask Hugin history on a fresh PHV_PRESENTATION_FIXTURE from fixture_presentation.py."""
+"""Ask Hugin history on a disposable PHV_PRESENTATION_FIXTURE from fixture_presentation.py."""
 import json
 import os
 import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urljoin
 
 from playwright.sync_api import Error, expect, sync_playwright
 
 from fixture_analytics import assert_isolated
+
+
+PROVIDER = {
+    'kind': 'openai_compatible', 'label': 'History fixture',
+    'base_url': 'http://127.0.0.1:18999/v1', 'model': 'old-model', 'enabled': 1,
+}
 
 
 def docker(*args, timeout=10):
@@ -20,7 +27,7 @@ def docker(*args, timeout=10):
 def inspect_fixture(fixture, target):
     name = fixture['name']
     if not re.fullmatch(r'phv-presentation-[0-9a-f]{8}', name):
-        raise RuntimeError('Expected a fresh presentation fixture')
+        raise RuntimeError('Expected a disposable presentation fixture')
     info = json.loads(docker('inspect', '--type=container', target))[0]
     assert_isolated(info)
     volumes = [m.get('Name') for m in info['Mounts'] if m['Destination'] == '/opt/stateful']
@@ -33,13 +40,28 @@ def inspect_fixture(fixture, target):
     return info['Id'], 'http://127.0.0.1:' + binding['HostPort']
 
 
+def existing_provider_id(container):
+    rows = docker('exec', container, 'mysql', '-N', '-B', '-uroot', 'phvalheim', '-e',
+                  'SELECT id, kind, label, base_url, model, enabled FROM ai_providers').splitlines()
+    if not rows:
+        return None
+    provider_id, *fields = rows[0].split('\t')
+    expected = [str(PROVIDER[key]) for key in ('kind', 'label', 'base_url', 'model', 'enabled')]
+    if len(rows) != 1 or fields != expected or not re.fullmatch(r'[1-9][0-9]*', provider_id):
+        raise RuntimeError('Expected no providers or only the matching History fixture provider')
+    return int(provider_id)
+
+
 def start_provider(container):
-    folder = '/tmp/hugin-fixture'
-    source = Path(__file__).parent / 'fixtures/hugin-provider.php'
-    docker('exec', container, 'mkdir', '-p', folder)
-    docker('cp', str(source), container + ':' + folder + '/hugin-provider.php')
-    docker('exec', '-w', folder, container, 'sh', '-ec', "echo '{}' > hugin-provider.json")
-    docker('exec', '-d', '-w', folder, container, 'php', '-S', '127.0.0.1:18999', 'hugin-provider.php')
+    listening = docker('exec', container, 'php', '-r',
+                       'echo @fsockopen("127.0.0.1", 18999, $errno, $errstr, 1) ? "yes" : "no";')
+    if listening == 'no':
+        folder = '/tmp/hugin-fixture'
+        source = Path(__file__).parent / 'fixtures/hugin-provider.php'
+        docker('exec', container, 'mkdir', '-p', folder)
+        docker('cp', str(source), container + ':' + folder + '/hugin-provider.php')
+        docker('exec', '-w', folder, container, 'sh', '-ec', "echo '{}' > hugin-provider.json")
+        docker('exec', '-d', '-w', folder, container, 'php', '-S', '127.0.0.1:18999', 'hugin-provider.php')
     docker('exec', container, 'php', '-r', '''
         for ($i = 0; $i < 40; ++$i) {
             $models = @file_get_contents("http://127.0.0.1:18999/v1/models");
@@ -91,14 +113,29 @@ def send(page, question, fallback=False):
         result = response.value.json()
         assert result['success'] and result['reply'] == 'Fixture reply.'
         expect(page.locator('#aiFooter')).to_contain_text('non-streaming fallback')
+        assert result['chat_id'] and not result.get('history_error')
+        expect(page.locator('#aiChatSelect')).to_have_value(result['chat_id'])
     else:
-        events = [json.loads(line[5:]) for line in response.value.text().splitlines()
-                  if line.startswith('data:')]
-        result = events[-1]
-        assert result['type'] == 'done' and result['content'] == 'Fixture reply.'
-    assert result['chat_id'] and not result.get('history_error')
-    expect(page.locator('#aiChatSelect')).to_have_value(result['chat_id'])
-    return result['chat_id']
+        content_type = response.value.headers.get('content-type', '')
+        assert content_type.split(';', 1)[0].strip().lower() == 'text/event-stream', content_type
+        expect(page.locator('#aiFooter')).not_to_contain_text('non-streaming fallback')
+
+    reply = page.locator('#aiMessages .ai-message.assistant .ai-message-content')
+    expect(reply).to_be_visible()
+    expect(reply).to_have_text('Fixture reply.')
+    expect(page.locator('#aiMessages [role="alert"]')).to_have_count(0)
+    select = page.locator('#aiChatSelect')
+    expect(select).to_have_value(re.compile(r'^[0-9a-f]{32}$'))
+    chat_id = select.input_value()
+
+    # Chromium may discard the SSE body. Read the saved turn with the browser's cookie.
+    history = page.request.get(urljoin(page.url, 'adminAPI.php?action=aiHistory'),
+                               params={'chat_id': chat_id}, timeout=5000, max_redirects=0)
+    assert history.ok
+    saved = history.json()
+    assert saved['success'] and saved['chat_id'] == chat_id and not saved.get('history_error')
+    assert saved['turns'] == [{'user': question, 'assistant': 'Fixture reply.'}]
+    return chat_id
 
 
 def check_pages(page, questions):
@@ -134,19 +171,17 @@ def main():
     container, admin = inspect_fixture(fixture, fixture['name'])
     if admin != fixture['admin']:
         raise RuntimeError('Admin URL does not match the fixture port')
-    if docker('exec', container, 'mysql', '-N', '-uroot', 'phvalheim', '-e',
-              'SELECT COUNT(*) FROM ai_providers') != '0':
-        raise RuntimeError('Use a fresh fixture without any configured providers')
+    provider_id = existing_provider_id(container)
     start_provider(container)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-        saved = context.request.post(admin + '/adminAPI.php?action=saveAiProvider', data={
-            'kind': 'openai_compatible', 'label': 'History fixture', 'enabled': 1,
-            'base_url': 'http://127.0.0.1:18999/v1', 'model': 'old-model', 'api_key': 'fixture-key',
-        }, max_redirects=0, timeout=10000).json()
-        assert saved['success'], 'Fixture provider was not saved'
-        provider_id = saved['id']
+        if provider_id is None:
+            saved = context.request.post(admin + '/adminAPI.php?action=saveAiProvider',
+                                         data={**PROVIDER, 'api_key': 'fixture-key'},
+                                         max_redirects=0, timeout=10000).json()
+            assert saved['success'], 'Fixture provider was not saved'
+            provider_id = saved['id']
         page, initial = dashboard(context, admin, provider_id)
         assert initial['chats'] == [] and initial['turns'] == []
         first = 'Remember the first raven'
