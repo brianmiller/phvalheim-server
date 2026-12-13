@@ -837,7 +837,9 @@ const Vibes = {};
 
 	async function select(id) {
 		if (S.project && S.project.id === id) return;
+		if (S.project && !Vibes.codeTab.canLeave()) return;
 		Vibes.vibeTab.detach();
+		Vibes.codeTab.reset();
 		S.project = { id, loading: true }; S.session = null;
 		Vibes.library.render(); Vibes.library.toggleDrawer(false);
 		await reload();
@@ -858,7 +860,7 @@ const Vibes = {};
 		catch (e) {
 			if (gen !== reloadGen || S.project !== selected) return;
 			fail(e, 'Could not open the Vibe');
-			if (selected.loading) { S.project = null; renderEmptyState(); Vibes.library.render(); }
+			if (selected.loading) deselect();
 			return;
 		}
 		if (gen !== reloadGen || S.project !== selected || project.id !== selected.id) return;
@@ -882,7 +884,7 @@ const Vibes = {};
 		if (!Vibes.vibeTab.isRunning()) showJob(S.project.openJob || null);
 		Vibes.emit();
 	}
-	function deselect() { Vibes.vibeTab.detach(); S.project = null; S.session = null; renderEmptyState(); Vibes.library.render(); }
+	function deselect() { Vibes.vibeTab.detach(); Vibes.codeTab.reset(); S.project = null; S.session = null; renderEmptyState(); Vibes.library.render(); }
 
 	function renderHead() {
 		const p = S.project;
@@ -972,6 +974,7 @@ const Vibes = {};
 	function show(name) {
 		for (const t of qsa('#vbTabs .vb-tab')) t.classList.toggle('active', t.dataset.tab === name);
 		for (const p of qsa('.vb-panels .vb-panel')) p.classList.toggle('active', p.dataset.panel === name);
+		if (name === 'code') Vibes.codeTab.resize();
 	}
 	function current() { const t = Vibes.qs('#vbTabs .vb-tab.active'); return t ? t.dataset.tab : 'vibe'; }
 	function wire() { for (const t of qsa('#vbTabs .vb-tab')) t.addEventListener('click', () => show(t.dataset.tab)); }
@@ -1115,7 +1118,7 @@ const Vibes = {};
 			case 'tool_call': finalizeAssistant(); if (live) setHugin('working'); addChip(ev); addActivity(ev); break;
 			case 'tool_result': updateChip(ev); finishActivity(ev); if (live) setHugin('thinking'); break;
 			case 'file_changed': addFileChange(ev); break;
-			case 'build':     addBuild(ev); if (S.project) Vibes.buildTab.applyBuildEvent(ev); break;
+			case 'build':     addBuild(ev); if (live && S.project) Vibes.buildTab.applyBuildEvent(ev); break;
 			case 'commit':    $('vbForgeList').appendChild(h('div', h('span.vb-fcommit', h('code', String(ev.hash || '').slice(0, 7)), ' ', ev.message || 'commit'))); break;
 			case 'context': showUsage(ev); break;
 			case 'usage': showUsage(ev); break;
@@ -1187,7 +1190,7 @@ const Vibes = {};
 	function addBuild(ev) {
 		const errs = ev.errors || [];
 		const card = h('div.vb-fbuild' + (ev.ok ? '' : '.fail'), h('div.vb-fbuild-head', h('span', ev.ok ? '✓ build ok' : '✕ build failed'), h('span', errs.length + ' err · ' + (ev.warnings || 0) + ' warn · ' + fmtMs(ev.ms))));
-		for (const e of errs.slice(0, 8)) card.appendChild(h('button.vb-fbuild-err', { type: 'button', title: 'Open in Code at line ' + e.line, onclick: () => Vibes.codeTab.openFile(e.file, e.line) }, h('b', e.code || 'error'), ' ' + (e.file || '') + ':' + (e.line || '') + ' ', h('span.vb-muted', String(e.message || '').slice(0, 140))));
+		for (const e of errs.slice(0, 8)) card.appendChild(h('button.vb-fbuild-err', { type: 'button', title: 'Open in Code at line ' + e.line, onclick: () => Vibes.codeTab.openFile(e.file, e.line, e.col) }, h('b', e.code || 'error'), ' ' + (e.file || '') + ':' + (e.line || '') + ' ', h('span.vb-muted', String(e.message || '').slice(0, 140))));
 		if (errs.length > 8) card.appendChild(h('div.vb-muted', '… ' + (errs.length - 8) + ' more in the Build tab'));
 		$('vbForgeList').appendChild(card);
 	}
@@ -1446,73 +1449,27 @@ const Vibes = {};
 })();
 
 /* =====================================================================================
-   12. Code tab: the tree, the viewer, operator edits (saved through saveFile = committed)
+   12. Code tab: load the IDE after the page is ready
    ===================================================================================== */
 (() => {
-	const { $, h, clear, fmtBytes, fmtAgo, S, api, post, toast, fail } = Vibes;
-	let file = null, editing = false;
-
-	function render() {
-		const root = clear($('vbTree')), tree = (S.project && S.project.tree) || [];
-		if (!tree.length) { root.appendChild(h('div.vb-muted', { style: { padding: '0.6rem' } }, S.project && S.project.runnerMissing && S.project.runnerMissing.length ? 'The runner library is missing; the tree cannot be read.' : 'No files.')); return; }
-		const sorted = tree.slice().sort((x, y) => x.path.localeCompare(y.path));
-		for (const f of sorted) {
-			const depth = f.path.split('/').length - 1, name = f.path.split('/').pop();
-			const el = h('div.vb-tree-item.' + f.kind + (file && file.path === f.path ? '.active' : ''), { style: { paddingLeft: (0.5 + depth * 0.9) + 'rem' }, title: f.path, dataset: { path: f.path } },
-				h('span.ico', f.kind === 'dir' ? '▾' : icon(name)), h('span', name), f.kind === 'file' ? h('span.sz', fmtBytes(f.size)) : null);
-			if (f.kind === 'file') el.onclick = () => openFile(f.path);
-			root.appendChild(el);
-		}
-		if (!file) viewerEmpty();
-	}
-	function icon(name) { const e = name.split('.').pop().toLowerCase(); return ({ cs: 'C#', json: '{}', md: 'M↓', csproj: '<>', props: '<>', png: '▣', txt: '≡' })[e] || '·'; }
-	function viewerEmpty() {
-		clear($('vbViewerBody')).appendChild(h('div.vb-viewer-note', 'Pick a file in the tree. C#, JSON, csproj and Markdown are highlighted; small text files can be edited here and every save is a commit.'));
-		$('vbViewerPath').textContent = 'Pick a file'; $('vbViewerMeta').textContent = '';
-		for (const id of ['vbViewerEdit', 'vbViewerSave', 'vbViewerCancel']) $(id).hidden = true;
-	}
-
-	async function openFile(path, line) {
-		if (!S.project) return;
-		Vibes.tabs.show('code'); cancelEdit();
-		$('vbViewerPath').textContent = path; $('vbViewerMeta').textContent = 'loading…';
-		for (const el of Vibes.qsa('#vbTree .vb-tree-item')) el.classList.toggle('active', el.dataset.path === path);
-		try {
-			file = await api('file', { id: S.project.id, path });
-			const body = clear($('vbViewerBody'));
-			$('vbViewerMeta').textContent = fmtBytes(file.size) + ' · ' + file.lang + (file.truncated ? ' · showing the first 512 KB' : '') + ' · ' + fmtAgo(file.mtime);
-			if (file.binary) { body.appendChild(h('div.vb-viewer-note', 'Binary file (' + fmtBytes(file.size) + ').')); $('vbViewerEdit').hidden = true; return; }
-			body.appendChild(Vibes.highlight.table(file.content, file.lang));
-			$('vbViewerEdit').hidden = !!file.truncated;
-			if (line) jump(line);
-		} catch (e) { fail(e, 'Could not open ' + path); viewerEmpty(); }
-	}
-	function jump(line) {
-		const tr = Vibes.qs('#vbViewerBody tr[data-line="' + Number(line) + '"]');
-		if (!tr) return;
-		tr.classList.add('flash'); tr.scrollIntoView({ block: 'center', behavior: Vibes.reducedMotion() ? 'auto' : 'smooth' });
-		setTimeout(() => tr.classList.remove('flash'), 2600);
-	}
-
-	function startEdit() {
-		if (!file || file.binary) return;
-		editing = true; const ta = $('vbViewerEditor'); ta.value = file.content; ta.hidden = false; $('vbViewerBody').hidden = true;
-		$('vbViewerEdit').hidden = true; $('vbViewerSave').hidden = false; $('vbViewerCancel').hidden = false; ta.focus();
-	}
-	function cancelEdit() {
-		editing = false; $('vbViewerEditor').hidden = true; $('vbViewerBody').hidden = false;
-		$('vbViewerSave').hidden = true; $('vbViewerCancel').hidden = true; if (file && !file.binary && !file.truncated) $('vbViewerEdit').hidden = false;
-	}
-	async function save() {
-		const btn = $('vbViewerSave'); Vibes.setBusy(btn, 'Saving…');
-		try {
-			const r = await post('saveFile', { id: S.project.id, path: file.path, content: $('vbViewerEditor').value });
-			toast('ok', file.path + ' saved' + (r.commit ? (r.commit.ok ? (r.commit.hash ? ' and committed (' + r.commit.hash.slice(0, 7) + ')' : ', nothing to commit') : ' but the commit failed: ' + r.commit.error) : '') + '.');
-			Vibes.clearBusy(btn); cancelEdit(); await openFile(file.path); Vibes.historyTab.render(true);
-		} catch (e) { Vibes.clearBusy(btn); fail(e, 'Not saved'); }
-	}
-	function wire() { $('vbViewerEdit').onclick = startEdit; $('vbViewerCancel').onclick = cancelEdit; $('vbViewerSave').onclick = save; }
-	Vibes.codeTab = { render, openFile, wire, get editing() { return editing; } };
+	const unavailable = {
+		render() {}, diagnostics() {}, reset() {}, resize() {},
+		canLeave() { return true; },
+		openFile() { Vibes.tabs.show('code'); },
+		wire() {
+			try {
+				if (!window.ace || typeof window.createVibesIDE !== 'function') throw new Error('Missing editor assets.');
+				Vibes.codeTab = window.createVibesIDE(Vibes);
+				Vibes.codeTab.wire();
+			} catch (e) {
+				Vibes.codeTab = unavailable;
+				const panel = Vibes.$('vbIde') || Vibes.qs('.vb-panel[data-panel="code"]');
+				if (panel) panel.textContent = 'The code editor could not load. Reload the page to try again.';
+				Vibes.fail(e, 'The code editor could not load');
+			}
+		},
+	};
+	Vibes.codeTab = unavailable;
 })();
 
 /* =====================================================================================
@@ -1527,6 +1484,7 @@ const Vibes = {};
 	}
 	function applyBuildEvent(ev) { show({ ok: ev.ok, errors: ev.errors || [], warnings: ev.warnings, ms: ev.ms, at: Date.now() / 1000, diagnostics: ev.diagnostics, log: ev.log }); }
 	function show(lb) {
+		Vibes.codeTab.diagnostics(lb);
 		const sum = $('vbBuildSummary'), res = clear($('vbBuildResult')), badge = $('vbTabBuildBadge');
 		if (!lb) { sum.textContent = 'Never built.'; sum.className = 'vb-build-summary'; badge.hidden = true; $('vbBuildLogWrap').hidden = true; res.appendChild(h('div.vb-muted', 'Press Build, or let Hugin build after his turns (Settings → Dev Environment).')); return; }
 		const errs = lb.errors || [], diags = lb.diagnostics || [];
@@ -1540,7 +1498,7 @@ const Vibes = {};
 		$('vbBuildLogWrap').hidden = !lb.log; if (lb.log) $('vbBuildLog').textContent = String(lb.log).slice(-60000);
 	}
 	function row(e, warn) {
-		return h('button.vb-build-err' + (warn ? '.warn' : ''), { type: 'button', title: e.file ? 'Open ' + e.file + ' at line ' + e.line : '', onclick: () => { if (e.file) Vibes.codeTab.openFile(e.file, e.line); } },
+		return h('button.vb-build-err' + (warn ? '.warn' : ''), { type: 'button', title: e.file ? 'Open ' + e.file + ' at line ' + e.line : '', onclick: () => { if (e.file) Vibes.codeTab.openFile(e.file, e.line, e.col); } },
 			h('span.code', e.code || (warn ? 'warning' : 'error')), h('span.loc', (e.file || '') + (e.line ? ':' + e.line + (e.col ? ':' + e.col : '') : '')), h('span.msg', e.message || ''));
 	}
 	Vibes.buildTab = { render, applyBuildEvent };
@@ -1797,6 +1755,7 @@ const Vibes = {};
 		$('vbDzDelete').disabled = !can; $('vbDzDelete').title = !st.installed ? 'Not installed' : can ? '' : 'Type DELETE to enable';
 	}
 	async function deleteVibes() {
+		if (!Vibes.codeTab.canLeave()) return;
 		const btn = $('vbDzDelete'); setBusy(btn, 'Starting…');
 		try {
 			const r = await post('uninstall', { confirm: 'DELETE', keep_projects: $('vbDzKeepProjects').checked, keep_catalog: $('vbDzKeepCatalog').checked, keep_assets: $('vbDzKeepAssets').checked, wipe_settings: $('vbDzWipeSettings').checked });
@@ -1880,7 +1839,9 @@ const Vibes = {};
 			const r = await post('createProject', { name, namespace: ns, description: $('vbNvDesc').value.trim(), template: $('vbNvTemplate').value });
 			closeModal('vbNewVibe'); toast('ok', name + ' created.');
 			await Vibes.router.refreshState(true); await Vibes.library.load(); await Vibes.workspace.select(r.project.id);
-			$('vbComposerText').value = $('vbNvDesc').value.trim() ? 'Build this: ' + $('vbNvDesc').value.trim() : ''; $('vbComposerText').focus();
+			if (S.project?.id === r.project.id) {
+				$('vbComposerText').value = $('vbNvDesc').value.trim() ? 'Build this: ' + $('vbNvDesc').value.trim() : ''; $('vbComposerText').focus();
+			}
 		} catch (e2) { err.hidden = false; err.textContent = e2.message; fail(e2, 'Not created'); }
 		clearBusy(btn);
 	}
@@ -1898,6 +1859,7 @@ const Vibes = {};
 		openModal('vbDeleteVibe');
 	}
 	async function doDelete() {
+		if (!Vibes.codeTab.canLeave()) return;
 		const p = S.project, btn = $('vbDvDelete'); setBusy(btn, 'Deleting…');
 		try { await post('deleteProject', { id: p.id, confirm: $('vbDvConfirm').value }); closeModal('vbDeleteVibe'); toast('ok', p.name + ' deleted.'); Vibes.workspace.deselect(); await Vibes.router.refreshState(true); await Vibes.library.load(); }
 		catch (e) { $('vbDvError').hidden = false; $('vbDvError').textContent = e.message; fail(e, 'Not deleted'); }
@@ -1964,7 +1926,6 @@ const Vibes = {};
 		document.addEventListener('keydown', (e) => {
 			if (e.key === 'Escape') { if (Vibes.closeTopModal()) e.preventDefault(); else if ($('vbLibrary').classList.contains('open')) Vibes.library.toggleDrawer(false); }
 			if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); Vibes.settings.open(); }
-			if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && Vibes.codeTab.editing && document.activeElement === $('vbViewerEditor')) { e.preventDefault(); $('vbViewerSave').click(); }
 		});
 	}
 	async function boot() {

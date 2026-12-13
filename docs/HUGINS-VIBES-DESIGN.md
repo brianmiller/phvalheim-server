@@ -529,11 +529,24 @@ the system sans for prose, exactly as the dashboard.
 │ ▣ NoMovementPenalty 1.2.0   │                                                           │ Sessions (switch/new)    │
 │   published · 2 worlds      │ Vibe: transcript (markdown, code blocks), forge rail,     │ Build: ✓ 0 errors 2 warn │
 │ ▣ HirdVault 0.3.1 built     │       composer with ⌘↵, Stop, model picker (verbatim)     │ Published: 1.2.0 → 2 worlds│
-│ ▣ ClimbingStamina draft     │ Code: tree + viewer (C#/JSON/MD highlight, in-house)       │ Disk: 14 MB              │
+│ ▣ ClimbingStamina draft     │ Code: Files · Ace editor tabs · Problems · Ask Hugin      │ Disk: 14 MB              │
 └─────────────────────────────┴───────────────────────────────────────────────────────────┴──────────────────────────┘
 ```
 
 Panels collapse below 1200 px (library becomes a drawer; context becomes a tab).
+
+**Code tab (development preview).** `js/vibes-ide.js` keeps a separate Ace session per tab
+so switching files preserves unsaved edits and undo history. Ace is vendored locally in
+`js/ace/` with syntax highlighting, basic completions and Find/Replace. `js/vibes-explorer.js`
+handles the file tree and quick open. **Problems** shows diagnostics from the last build.
+
+`js/vibes-assist.js` sends the selection or, with no selection, the active buffer (up to
+32 KiB, including unsaved edits) through `ideAssist` to the project's provider. The request
+includes the path, language, one-based start line, instruction and active file's diagnostics.
+The provider has no tools. **Explain** returns text. **Fix**, **Refactor** and **Edit**
+preview a diff. The editor discards stale replies if the active file, project or buffer
+changes. Only **Accept** applies the replacement as an undoable buffer edit.
+**Save & commit** separately writes the active file and attempts a local Git commit.
 
 ### 10.3 States the page must handle explicitly
 
@@ -599,8 +612,9 @@ type-the-word confirm.
 | `transcript` | GET `session, after` | events since seq (for history render; live via SSE) |
 | `turn` | POST | `{session, text}` → `{jobId}` (409 if a job runs for the project) |
 | `cancel` | POST | `{jobId}` |
-| `file` | GET `id, path` | content (size-capped) |
-| `saveFile` | POST | `{id, path, content}` (operator edits are allowed; committed as "operator edit") |
+| `file` | GET `id, path` | `{path, size, truncated, binary, lang, content, mtime, revision}` · Content is capped at 512 KiB or null for binary files. The Code preview uses the full file's SHA-256 as `revision`. |
+| `saveFile` | POST | `{id, path, content, revision?}` → `{path, size, revision, commit}` · The preview sends the last read or saved revision. A changed or missing file returns HTTP 409 without writing. Legacy callers may omit `revision`. |
+| `ideAssist` (development preview) | POST | `{id, path, mode, instruction, source, startLine, diagnostics}` → `{text}` for `explain` or `{replacement}` for `fix`, `refactor` or `edit`. No tools or file writes. |
 | `build` / `package` / `publish` / `unpublish` | POST | `{id, version?}` → `{jobId}` |
 | `push` | POST | `{id, remote: github|gitlab}` → `{jobId}` |
 | `gitLog` / `gitDiff` | GET | |

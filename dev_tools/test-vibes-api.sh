@@ -57,7 +57,7 @@ check_fail "unknown action is 404"   GET nope ''                 '^404$'
 check_fail "missing action is 404"   GET ''   ''                 '^404$'
 
 echo "-- POST-only actions refuse GET (405)"
-for a in install uninstall harvest pakUpdate gc createProject updateProject deleteProject newSession renameSession turn cancel saveFile build package publish unpublish push saveNotes uploadAsset deleteAsset saveSettings testGitHub testGitLab dismissNotice; do
+for a in install uninstall harvest pakUpdate gc createProject updateProject deleteProject newSession renameSession turn cancel ideAssist saveFile build package publish unpublish push saveNotes uploadAsset deleteAsset saveSettings testGitHub testGitLab dismissNotice; do
 	check_fail "GET $a" GET "$a" '' '^405$'
 done
 
@@ -67,7 +67,7 @@ for a in project exportProject sessions transcript job jobLog file gitLog gitDif
 done
 
 echo "-- POST actions with an empty body (4xx, never 5xx)"
-for a in createProject updateProject deleteProject newSession renameSession turn cancel saveFile build package publish unpublish push saveNotes uploadAsset deleteAsset saveSettings testGitHub testGitLab; do
+for a in createProject updateProject deleteProject newSession renameSession turn cancel ideAssist saveFile build package publish unpublish push saveNotes uploadAsset deleteAsset saveSettings testGitHub testGitLab; do
 	check_fail "POST $a {}" POST "$a" '{}' '^4[0-9][0-9]$'
 done
 check_fail "POST turn with a bad JSON body" POST turn '{not json' '^400$'
@@ -88,8 +88,8 @@ masked=$(echo "$b" | python3 -c 'import sys,json
 d=json.load(sys.stdin); s=d.get("settings",{})
 t1=s.get("github",{}).get("token",""); t2=s.get("gitlab",{}).get("token","")
 okmask=lambda t: t=="" or t.startswith("••••")
-print("ok" if s.get("schema")==1 and okmask(t1) and okmask(t2) and isinstance(d.get("providers"),list) and "uploadMaxBytes" in d else "bad")')
-if [ "$st" = "200" ] && [ "$masked" = "ok" ]; then ok "settings: schema 1, tokens masked, providers + upload limit present"; else bad "settings shape" "status=$st $masked"; fi
+print("ok" if s.get("schema")==2 and okmask(t1) and okmask(t2) and isinstance(d.get("providers"),list) and "uploadMaxBytes" in d else "bad")')
+if [ "$st" = "200" ] && [ "$masked" = "ok" ]; then ok "settings: schema 2, tokens masked, providers + upload limit present"; else bad "settings shape" "status=$st $masked"; fi
 
 r=$(req GET projects); st=$(status_of "$r"); b=$(body_of "$r")
 shape=$(echo "$b" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("ok" if d.get("success") and isinstance(d.get("projects"),list) else "bad")')
