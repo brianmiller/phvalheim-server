@@ -30,6 +30,15 @@ If a build fails, ask Hugin to address the reported error. A successful build is
 
 Each Vibe has its own local Git repository, conversations and project notes. Write lasting decisions in **Project Notes** so Hugin can use them in later turns.
 
+!!! note "Code panel development preview"
+    These features are unavailable in stable 2.63.
+
+    1. **Open a file.** Browse **Files**, press `Ctrl/Cmd+P` for quick open, or search for text across the project. Switch tabs without losing edits or undo history. Resize the panes or choose **Focus** for more room.
+    2. **Edit in Code.** The self-hosted Ace editor supports files up to 512 KiB, syntax highlighting and **Find/Replace**. Completions are basic and don’t include semantic IntelliSense.
+    3. **Ask Hugin.** Press `Ctrl/Cmd+K` to open Hugin. Choose **Explain**, **Fix**, **Refactor** or **Edit**, enter instructions and submit. Your project’s provider receives the selected text or, if nothing is selected, the whole file (32 KiB maximum either way). It also receives file details, your instructions and diagnostics for the active file. Hugin uses no tools here.
+    4. **Review and save.** Review the proposed change, then discard it or accept it into the editor buffer. Accepting leaves the file unsaved. Press `Ctrl/Cmd+S` to **Save & commit**. If the file changed on disk, the editor refuses the save. Copy your unsaved work before reopening the file.
+    5. **Check your changes.** Rebuild to refresh **Problems**, which shows diagnostics from the last build.
+
 ## 3. Package it
 
 Open **Package** and click **Package**. Watch the job's status and result. When it succeeds, the download links provide the payload ZIPs.

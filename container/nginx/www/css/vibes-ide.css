@@ -1,0 +1,126 @@
+/* Code panel. The workspace controls visibility and supplies the available height. */
+.vb-ide, .vb-ide .vi-center {
+	display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+	background: var(--bg-primary);
+}
+.vb-ide.vi-focus { position: fixed; inset: 0; z-index: 100; }
+.vb-ide .vi-body, .vb-ide .vi-stage { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.vb-ide .vi-body { display: flex; }
+.vb-ide .vi-center { flex: 1 0 min(38%, 360px); isolation: isolate; }
+.vb-ide #viEditor, .vb-ide #viEmpty { position: absolute; inset: 0; }
+.vb-ide #viEditor { font-size: 13px; }
+.vb-ide #viEditor .ace_search { max-width: 100%; max-height: 100%; overflow: auto; }
+.vb-ide #viEditor :is(.ace_search_form, .ace_replace_form) { display: flex; }
+.vb-ide #viEditor .ace_search_field { flex: 1; min-width: 0; }
+
+.vb-ide .vi-toolbar, .vb-ide .vi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.vb-ide .vi-toolbar {
+	flex: none; padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border-light);
+	background: var(--bg-secondary);
+}
+.vb-ide .vi-tool { min-height: 28px; padding: 0.3rem 0.55rem; border-radius: 5px; }
+.vb-ide .vi-tool[aria-expanded="true"], .vb-ide .vi-tool[aria-pressed="true"], .vb-ide.vi-focus #viFocus {
+	color: var(--text-primary); background: var(--vb-violet-soft); border-color: var(--vb-violet-line);
+}
+.vb-ide #viSave { margin-left: auto; box-shadow: none; }
+.vb-ide .vi-status {
+	flex: none; padding: 0.22rem 0.65rem; border-top: 1px solid var(--vb-violet-line);
+	background: var(--bg-secondary); color: var(--vb-cyan); font: 12px/1.5 var(--font-mono-ui);
+	white-space: nowrap; overflow-x: auto;
+}
+
+.vb-ide #viEmpty {
+	display: flex; flex-direction: column; align-items: center; justify-content: safe center;
+	overflow: auto; padding: 1rem; text-align: center; color: var(--text-secondary);
+}
+.vb-ide #viEmpty p { margin: 0 0 1rem; color: inherit; }
+.vb-ide #viEmpty strong { color: var(--vb-cyan); }
+.vb-ide #viEmpty ul { list-style: none; margin: 0; padding: 0; text-align: left; font-size: 13px; }
+.vb-ide #viEmpty li { display: flex; align-items: baseline; gap: 0.65rem; padding: 0.25rem 0; }
+.vb-ide #viEmpty kbd {
+	padding: 0.1rem 0.35rem; border: 1px solid var(--vb-violet-line); border-radius: 4px;
+	font-size: 12px; white-space: nowrap; color: var(--vb-violet); background: var(--vb-violet-soft);
+}
+
+.vb-ide .vi-tabs { display: flex; overflow-x: auto; flex: none; background: var(--vb-glass); }
+.vb-ide .vi-tab {
+	display: flex; flex: none; max-width: min(17rem, 100%); border-right: 1px solid var(--border-light);
+	color: var(--text-secondary); font: 12px/1.5 var(--font-mono-ui);
+}
+.vb-ide .vi-tab button, .vb-ide .vi-file, .vb-ide .vi-issue {
+	border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left;
+}
+.vb-ide .vi-tab button:first-child {
+	padding: 0.5rem 0.35rem 0.5rem 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vb-ide .vi-tab button:last-child { flex: 0 0 1.8rem; font-size: 16px; text-align: center; }
+.vb-ide .vi-tab.active { background: var(--bg-primary); color: var(--text-primary); box-shadow: inset 0 2px var(--vb-cyan); }
+.vb-ide .vi-tab button:hover, .vb-ide .vi-file:hover, .vb-ide .vi-issue:hover {
+	background: var(--vb-violet-soft); color: var(--text-primary);
+}
+.vb-ide button:focus-visible { outline: 2px solid var(--vb-cyan) !important; outline-offset: -2px; }
+
+.vb-ide .vi-issues {
+	flex: none; max-height: 32%; overflow: auto; border-top: 1px solid var(--border-light);
+	background: var(--bg-secondary); font: 12px/1.5 var(--font-mono-ui);
+}
+.vb-ide .vi-issue { display: block; width: 100%; padding: 0.35rem 0.6rem; overflow-wrap: anywhere; }
+.vb-ide .vi-issues .vi-note { padding: 0.35rem 0.6rem; }
+.vb-ide .vi-issue:disabled { cursor: default; }
+.vb-ide .vi-issue .code { font-weight: 700; }
+.vb-ide .vi-issue .msg { color: var(--text-primary); }
+.vb-ide .vi-issue.error { border-left: 3px solid var(--vb-err); color: #fecaca; }
+.vb-ide .vi-issue.warning { border-left: 3px solid var(--vb-warn); color: #fde68a; }
+
+/* Keep controls outside the scrolling file list and response. */
+.vb-ide .vi-explorer, .vb-ide .vi-assist {
+	display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem;
+	min-width: 140px; overflow: auto; background: var(--bg-secondary); font-size: 13px;
+}
+.vb-ide .vi-explorer { flex: 0 1 var(--vi-left, min(22%, 220px)); }
+.vb-ide .vi-assist { flex: 0 1 var(--vi-right, min(32%, 300px)); }
+.vb-ide .vi-heading {
+	color: var(--vb-violet); font-size: 11px; font-weight: 650; letter-spacing: 0.09em; text-transform: uppercase;
+}
+.vb-ide .vi-context, .vb-ide .vi-note { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.vb-ide .vi-note:empty { display: none; }
+.vb-ide .vi-context { color: var(--vb-cyan); font-family: var(--font-mono-ui); }
+.vb-ide .vi-list, .vb-ide .vi-result { flex: 1; min-height: 4rem; overflow: auto; }
+.vb-ide .vi-list { font: 12px/1.5 var(--font-mono-ui); }
+.vb-ide .vi-file {
+	display: flex; align-items: center; gap: 0.45rem; width: 100%; padding: 0.28rem 0.5rem;
+	white-space: nowrap; border-radius: 4px;
+}
+.vb-ide .vi-file span:first-child { flex: none; color: var(--vb-violet); }
+.vb-ide .vi-file span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.vb-ide .vi-file.active { background: var(--vb-violet-soft); box-shadow: inset 2px 0 var(--vb-cyan); }
+.vb-ide .vb-input { flex: none; min-width: 0; padding: 0.4rem 0.5rem; font-size: 13px; }
+.vb-ide .vb-input::placeholder { color: var(--text-secondary); }
+.vb-ide textarea.vb-input { flex-shrink: 1; min-height: 3.25rem; max-height: 32%; }
+.vb-ide .vi-assist .vi-actions { position: sticky; top: 0; z-index: 1; background: var(--bg-secondary); }
+.vb-ide .vi-actions .vb-btn { padding: 0.38rem 0.55rem; font-size: 12px; white-space: normal; }
+.vb-ide .vi-result { min-height: 6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vb-ide .vi-result > div { font: 12px/1.5 var(--font-mono-ui); }
+.vb-ide .vi-result .vb-diff-line { grid-template-columns: 5ch 5ch 1fr; white-space: pre-wrap; }
+.vb-ide .vi-result .vb-diff-line .n { color: var(--text-secondary); }
+.vb-ide .vi-result .vb-diff-file { background: var(--bg-tertiary); }
+
+.vb-ide .vi-split {
+	flex: 0 0 7px; cursor: col-resize; touch-action: none; user-select: none;
+	background: var(--bg-secondary); box-shadow: inset 1px 0 var(--border-light), inset -1px 0 var(--border-light);
+}
+.vb-ide .vi-split:hover { background: var(--vb-violet); }
+.vb-ide .vi-split:is(:focus-visible, :active) { background: var(--vb-cyan); outline: none; }
+
+/* The workspace can be narrow even on a wide screen with the library and notes open. */
+.vb-ide.vi-narrow .vi-toolbar { gap: 0.25rem; padding: 0.35rem; }
+.vb-ide.vi-narrow .vi-tool { padding-inline: 0.3rem; }
+.vb-ide.vi-narrow .vi-explorer, .vb-ide.vi-narrow .vi-assist {
+	position: absolute; inset-block: 0; z-index: 1; min-width: 0; width: min(100%, 22rem); gap: 0.35rem;
+	box-shadow: 0 0 24px rgba(0, 0, 0, 0.45);
+}
+.vb-ide.vi-narrow .vi-explorer { left: 0; border-right: 1px solid var(--vb-violet-line); }
+.vb-ide.vi-narrow .vi-assist { right: 0; border-left: 1px solid var(--vb-violet-line); }
+.vb-ide.vi-no-files .vi-explorer, .vb-ide.vi-no-files #viLeft,
+.vb-ide.vi-no-ai .vi-assist, .vb-ide.vi-no-ai #viRight,
+.vb-ide.vi-narrow .vi-split { display: none; }

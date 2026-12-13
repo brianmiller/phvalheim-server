@@ -43,6 +43,7 @@ $themeV = @filemtime('/opt/stateless/nginx/www/css/phvalheimStyles.css') ?: time
 	<link rel="icon" type="image/svg+xml" href="/images/phvalheim_favicon.svg">
 	<link rel="stylesheet" href="/css/phvalheimStyles.css?v=<?php echo $themeV; ?>">
 	<link rel="stylesheet" href="/css/vibes.css?v=<?php echo $cssV; ?>">
+	<link rel="stylesheet" href="/css/vibes-ide.css?v=<?= @filemtime('/opt/stateless/nginx/www/css/vibes-ide.css') ?: time() ?>">
 </head>
 <body class="vb-body" data-vb-state="booting">
 	<div class="vb-aurora" aria-hidden="true"></div>
@@ -149,23 +150,42 @@ $themeV = @filemtime('/opt/stateless/nginx/www/css/phvalheimStyles.css') ?: time
 						</div>
 					</section>
 
-					<!-- Code: tree + viewer/editor -->
+					<!-- Code -->
 					<section class="vb-panel" data-panel="code">
-						<div class="vb-code-grid">
-							<div class="vb-tree" id="vbTree"></div>
-							<div class="vb-viewer">
-								<div class="vb-viewer-head">
-									<span class="vb-viewer-path" id="vbViewerPath">Pick a file</span>
-									<span class="vb-viewer-meta" id="vbViewerMeta"></span>
-									<span class="vb-viewer-actions">
-										<button type="button" class="vb-btn vb-btn-sm vb-btn-ghost" id="vbViewerEdit" hidden>Edit</button>
-										<button type="button" class="vb-btn vb-btn-sm vb-btn-ghost" id="vbViewerCancel" hidden>Cancel</button>
-										<button type="button" class="vb-btn vb-btn-sm vb-btn-accent" id="vbViewerSave" hidden>Save &amp; commit</button>
-									</span>
-								</div>
-								<div class="vb-viewer-body" id="vbViewerBody"></div>
-								<textarea class="vb-input vb-viewer-editor" id="vbViewerEditor" hidden spellcheck="false"></textarea>
+						<div class="vb-ide" id="vbIde">
+							<div class="vi-toolbar" role="group" aria-label="Code tools">
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viFiles" title="Show or hide project files" aria-controls="viExplorer">Files</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viQuick" title="Open a file by name (Ctrl/Cmd+P)" aria-keyshortcuts="Control+P Meta+P">Open</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viFind" title="Find in the current file (Ctrl/Cmd+F)" aria-keyshortcuts="Control+F Meta+F">Find</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viReplace" title="Find and replace in the current file">Replace</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viProblems" title="Show or hide build errors and warnings" aria-controls="viIssues">Problems</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viHugin" title="Ask Hugin about your code (Ctrl/Cmd+K)" aria-keyshortcuts="Control+K Meta+K" aria-controls="viAssist">Hugin</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-ghost" id="viFocus" title="Toggle focus mode for the editor">Focus</button>
+								<button type="button" class="vi-tool vb-btn vb-btn-sm vb-btn-accent" id="viSave" title="Save and commit the current file (Ctrl/Cmd+S)" aria-keyshortcuts="Control+S Meta+S">Save &amp; commit</button>
 							</div>
+							<div class="vi-body">
+								<aside class="vi-explorer" id="viExplorer" aria-label="Project files"></aside>
+								<div class="vi-split" id="viLeft" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize project files" aria-controls="viExplorer"></div>
+								<div class="vi-center">
+									<div class="vi-tabs" id="viTabs" role="group" aria-label="Open files"></div>
+									<div class="vi-stage">
+										<div id="viEditor"></div>
+										<div id="viEmpty">
+											<h3>Open a file to start editing</h3>
+											<p>Choose a file in <strong>Files</strong> or use <strong>Open</strong> to search by name.</p>
+											<ul aria-label="Keyboard shortcuts">
+												<li><kbd>Ctrl/Cmd+P</kbd> Open a file</li>
+												<li><kbd>Ctrl/Cmd+K</kbd> Ask Hugin about your code</li>
+												<li><kbd>Ctrl/Cmd+S</kbd> Save &amp; commit the current file</li>
+											</ul>
+										</div>
+									</div>
+									<div class="vi-issues" id="viIssues" hidden></div>
+								</div>
+								<div class="vi-split" id="viRight" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Hugin panel" aria-controls="viAssist"></div>
+								<aside class="vi-assist" id="viAssist" aria-label="Hugin code assistance"></aside>
+							</div>
+							<div class="vi-status" id="viStatus" role="status"></div>
 						</div>
 					</section>
 
@@ -525,6 +545,12 @@ $themeV = @filemtime('/opt/stateless/nginx/www/css/phvalheimStyles.css') ?: time
 
 	<?php // JSON_HEX_TAG keeps a "</script>" inside any string from ending the block early. ?>
 	<div class="mods-modal-overlay vb-modal-overlay" id="vbImport" role="dialog" aria-modal="true" aria-labelledby="vbImportTitle"><div class="mods-modal vb-modal vb-modal-sm"><div class="mods-modal-body vb-form"><h2 id="vbImportTitle">Import a Vibe</h2><form id="vbImportForm" class="vb-form"><label class="vb-field">GitHub or GitLab repository URL<input id="vbImportUrl" class="vb-input" type="url" required placeholder="https://github.com/team/mod"></label><p class="vb-help">Public repositories work immediately. Private repositories use the matching token in Settings. Your code and history are kept; imports are never built automatically.</p><div class="vb-row-actions"><button type="submit" class="vb-btn vb-btn-accent" id="vbImportSubmit">Import</button><button type="button" class="vb-btn vb-btn-ghost" data-close="vbImport">Cancel</button></div><p id="vbImportStatus" role="status"></p></form></div></div></div><script type="application/json" id="vbInitial"><?php echo json_encode($vibesInitial, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE); ?></script>
+	<script src="/js/ace/ace.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/ace/ace.js') ?: time() ?>"></script>
+	<script src="/js/ace/ext-language_tools.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/ace/ext-language_tools.js') ?: time() ?>"></script>
+	<script src="/js/ace/ext-searchbox.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/ace/ext-searchbox.js') ?: time() ?>"></script>
+	<script src="/js/vibes-explorer.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/vibes-explorer.js') ?: time() ?>"></script>
+	<script src="/js/vibes-assist.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/vibes-assist.js') ?: time() ?>"></script>
+	<script src="/js/vibes-ide.js?v=<?= @filemtime('/opt/stateless/nginx/www/js/vibes-ide.js') ?: time() ?>"></script>
 	<script src="/js/vibes.js?v=<?php echo $jsV; ?>"></script>
 </body>
 </html>

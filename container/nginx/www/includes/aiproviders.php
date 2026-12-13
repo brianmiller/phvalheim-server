@@ -697,6 +697,8 @@ function aiTestProvider($provider) {
  *    'tool_call_id' => string, 'name' => string]           // tool result turns
  *
  * Returns ['success', 'content', 'tool_calls', 'usage', 'error', 'model'].
+ * Successful nonstreaming replies also include a boolean 'truncated', true only
+ * when the provider explicitly reports an incomplete or filtered reply.
  * $onDelta, when given, is called with each text fragment as it streams.
  */
 function aiChat($provider, $messages, $system, $tools = [], $onDelta = null, $maxTokens = 4096) {
@@ -891,6 +893,7 @@ function aiChatOpenAI($provider, $model, $messages, $system, $tools, $onDelta, $
         return [
             'success'    => true,
             'content'    => (string)($msg['content'] ?? ''),
+            'truncated'  => in_array($j['choices'][0]['finish_reason'] ?? null, ['length', 'content_filter'], true),
             'tool_calls' => $calls,
             'usage'      => $j['usage'] ?? null,
             'model'      => $j['model'] ?? $model,
@@ -999,7 +1002,8 @@ function aiChatAnthropic($provider, $model, $messages, $system, $tools, $onDelta
             if (($b['type'] ?? '') === 'text')     $text .= $b['text'];
             if (($b['type'] ?? '') === 'tool_use') $calls[] = ['id' => $b['id'], 'name' => $b['name'], 'arguments' => (array)($b['input'] ?? [])];
         }
-        return ['success' => true, 'content' => $text, 'tool_calls' => $calls, 'usage' => $j['usage'] ?? null, 'model' => $j['model'] ?? $model];
+        return ['success' => true, 'content' => $text, 'tool_calls' => $calls, 'usage' => $j['usage'] ?? null, 'model' => $j['model'] ?? $model,
+                'truncated' => in_array($j['stop_reason'] ?? null, ['max_tokens', 'model_context_window_exceeded', 'pause_turn', 'refusal'], true)];
     }
 
     $text = ''; $calls = []; $usage = null; $err = null; $cur = null;
@@ -1147,7 +1151,10 @@ function aiChatGemini($provider, $model, $messages, $system, $tools, $onDelta, $
             if (isset($p['text']))         $text .= $p['text'];
             if (isset($p['functionCall'])) $calls[] = ['id' => uniqid('call_'), 'name' => $p['functionCall']['name'], 'arguments' => (array)($p['functionCall']['args'] ?? [])];
         }
-        return ['success' => true, 'content' => $text, 'tool_calls' => $calls, 'usage' => $j['usageMetadata'] ?? null, 'model' => $model, 'provider_raw' => $raw];
+        return ['success' => true, 'content' => $text, 'tool_calls' => $calls, 'usage' => $j['usageMetadata'] ?? null, 'model' => $model, 'provider_raw' => $raw,
+                'truncated' => in_array($j['candidates'][0]['finishReason'] ?? null, [
+                    'MAX_TOKENS', 'SAFETY', 'RECITATION', 'LANGUAGE', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII',
+                ], true)];
     }
 
     $text = ''; $calls = []; $usage = null; $raw = [];
